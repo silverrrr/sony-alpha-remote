@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sony Corporation Vendor ID = 0x054C (2572) -->
+    <usb-device vendor-id="2572" />
+    <!-- Standard PTP / MTP USB Digital Cameras -->
+    <usb-device class="6" subclass="1" protocol="1" />
+</resources>

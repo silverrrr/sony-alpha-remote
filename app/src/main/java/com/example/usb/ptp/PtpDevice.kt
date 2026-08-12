@@ -1,0 +1,308 @@
+package com.example.usb.ptp
+
+import android.util.Log
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Device-property operations (PIMA 15740 standard subset) over an open [PtpSession].
+ *
+ * Provides typed get/set of device property values and property-description parsing so
+ * callers can discover which properties a body supports and their data types / ranges.
+ *
+ * Property codes are the *standard* PTP codes (Ptp.PROP_*). Sony exposes the same
+ * semantics through its CrDevicePropertyCode names, but raw bodies may report a
+ * vendor-specific code; callers reconcile display values via [SonyValueCodecs].
+ */
+class PtpDevice(private val session: PtpSession) {
+
+    /** Read the current value of a device property as raw bytes (uint32-le in [data]). */
+    fun getDevicePropValue(propertyCode: Int): ByteArray? {
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_GET_DEVICE_PROP_VALUE,
+            params = intArrayOf(propertyCode),
+            expectData = true
+        )
+        return if (result.isOk) result.data else null
+    }
+
+    /** Read current value as a signed 64-bit where applicable. */
+    fun getDevicePropValueLong(propertyCode: Int): Long? {
+        val data = getDevicePropValue(propertyCode) ?: return null
+        if (data.isEmpty()) return 0L
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        return when (data.size) {
+            1 -> buf.get().toLong()
+            2 -> buf.short.toLong()
+            4 -> buf.int.toLong()
+            else -> buf.long
+        }
+    }
+
+    /** Set a device property to a raw little-endian value of the given width. */
+    fun setDevicePropValue(propertyCode: Int, value: Long, width: Int): Boolean {
+        val payload = ByteBuffer.allocate(width).order(ByteOrder.LITTLE_ENDIAN)
+        when (width) {
+            1 -> payload.put(value.toByte())
+            2 -> payload.putShort(value.toShort())
+            4 -> payload.putInt(value.toInt())
+            8 -> payload.putLong(value)
+            else -> return false
+        }
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SET_DEVICE_PROP_VALUE,
+            params = intArrayOf(propertyCode),
+            dataToSend = payload.array()
+        )
+        if (!result.isOk) {
+            Log.w(TAG, "SetDevicePropValue(0x${propertyCode.toString(16)}) -> 0x${result.code.toString(16)}")
+        }
+        return result.isOk
+    }
+
+    /** Set a device property to a raw byte payload (for array/string properties). */
+    fun setDevicePropValueRaw(propertyCode: Int, payload: ByteArray): Boolean {
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SET_DEVICE_PROP_VALUE,
+            params = intArrayOf(propertyCode),
+            dataToSend = payload
+        )
+        return result.isOk
+    }
+
+    // ================================================================== Sony =====
+
+    /**
+     * Set a regular Sony property via SDIO_SetExtDevicePropValue (0x9205).
+     * The payload is the raw little-endian value of [width] bytes (mirrors libgphoto2
+     * ptp_sony_setdevicecontrolvaluea / ptp_pack_DPV).
+     */
+    fun setSonyProperty(propertyCode: Int, value: Long, width: Int): Boolean {
+        if (!session.isSony) return false
+        val payload = packValue(value, width) ?: return false
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SONY_SDIO_SET_EXT_DEVICE_PROP_VALUE,
+            params = intArrayOf(propertyCode),
+            dataToSend = payload
+        )
+        if (!result.isOk) {
+            Log.w(TAG, "SetExtDevicePropValue(0x${propertyCode.toString(16)}) -> 0x${result.code.toString(16)}")
+        }
+        return result.isOk
+    }
+
+    /**
+     * Set a Sony control/toggle property via SDIO_ControlDevice (0x9207), e.g. shutter
+     * release, AF buttons, drive-mode controls. Mirrors libgphoto2
+     * ptp_sony_setdevicecontrolvalueb.
+     */
+    fun setSonyControl(propertyCode: Int, value: Long, width: Int): Boolean {
+        if (!session.isSony) return false
+        val payload = packValue(value, width) ?: return false
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SONY_SDIO_CONTROL_DEVICE,
+            params = intArrayOf(propertyCode),
+            dataToSend = payload
+        )
+        return result.isOk
+    }
+
+    /** Set a Sony control property with a raw payload (e.g. array/string values). */
+    fun setSonyControlRaw(propertyCode: Int, payload: ByteArray): Boolean {
+        if (!session.isSony) return false
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SONY_SDIO_CONTROL_DEVICE,
+            params = intArrayOf(propertyCode),
+            dataToSend = payload
+        )
+        return result.isOk
+    }
+
+    /** Read a Sony property value as raw bytes via SDIO_GetDevicePropertyValue (0x9204). */
+    fun getSonyProperty(propertyCode: Int): ByteArray? {
+        if (!session.isSony) return null
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SONY_GET_DEVICE_PROP_VALUE,
+            params = intArrayOf(propertyCode),
+            expectData = true
+        )
+        return if (result.isOk) result.data else null
+    }
+
+    /** Read a Sony property value as a Long. */
+    fun getSonyPropertyLong(propertyCode: Int): Long? {
+        val data = getSonyProperty(propertyCode) ?: return null
+        if (data.isEmpty()) return 0L
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        return when (data.size) {
+            1 -> buf.get().toLong()
+            2 -> buf.short.toLong()
+            4 -> buf.int.toLong()
+            8 -> buf.long
+            else -> buf.get().toLong()
+        }
+    }
+
+    private fun packValue(value: Long, width: Int): ByteArray? {
+        val payload = ByteBuffer.allocate(width).order(ByteOrder.LITTLE_ENDIAN)
+        when (width) {
+            1 -> payload.put(value.toByte())
+            2 -> payload.putShort(value.toShort())
+            4 -> payload.putInt(value.toInt())
+            8 -> payload.putLong(value)
+            else -> return null
+        }
+        return payload.array()
+    }
+
+    /**
+     * Fire the shutter: press half/full release, wait for focus or captured object event,
+     * then release. Mirrors libgphoto2 library.c capture flow:
+     *   ControlDevice(ShutterHalfRelease 0xD2C1, u16=2)
+     *   ControlDevice(ShutterRelease    0xD2C2, u16=2)
+     *   wait for FocusFound(0xD213)=2/3 or ObjectAdded(0xC201) event
+     *   ControlDevice(ShutterRelease    0xD2C2, u16=1)
+     *   ControlDevice(ShutterHalfRelease 0xD2C1, u16=1)
+     *
+     * @return true if the press sequence was sent (capture event handled by caller).
+     */
+    fun captureShutter(waitForFocus: Boolean = true): Boolean {
+        if (!session.isSony) return false
+        setSonyControl(Ptp.PROP_SONY_SHUTTER_HALF_RELEASE, 2, 2)
+        setSonyControl(Ptp.PROP_SONY_SHUTTER_RELEASE, 2, 2)
+        // (Waiting for focus/capture events requires a poll loop; the caller manages it.)
+        setSonyControl(Ptp.PROP_SONY_SHUTTER_RELEASE, 1, 2)
+        setSonyControl(Ptp.PROP_SONY_SHUTTER_HALF_RELEASE, 1, 2)
+        return true
+    }
+
+    /** Toggle video recording via MovieRecButtonHold control. */
+    fun toggleMovieRecording(): Boolean {
+        if (!session.isSony) return false
+        return setSonyControl(Ptp.PROP_SONY_MOVIE_REC_BUTTON_HOLD, 2, 2)
+    }
+
+    /**
+     * Fetch the full property description for a code: data type + supported values.
+     * A null result means the property is not supported or read failed.
+     */
+    fun getDevicePropDesc(propertyCode: Int): PropertyDesc? {
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_GET_DEVICE_PROP_DESC,
+            params = intArrayOf(propertyCode),
+            expectData = true
+        )
+        if (!result.isOk || result.data == null) return null
+        return try {
+            PropertyDesc.parse(result.data)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse prop desc 0x${propertyCode.toString(16)}: ${e.message}")
+            null
+        }
+    }
+
+    /** Parsed device-property description. */
+    data class PropertyDesc(
+        val propertyCode: Int,
+        val dataType: Int,
+        val getSet: Int,
+        val currentValue: ByteArray,
+        val factoryDefault: ByteArray?,
+        val enumValues: List<ByteArray>?,
+        val minValue: ByteArray?,
+        val maxValue: ByteArray?,
+        val stepSize: ByteArray?
+    ) {
+        val currentAsLong: Long get() = readNum(currentValue)
+        val currentAsString: String get() = readUtf16(currentValue)
+
+        companion object {
+            private fun readNum(bytes: ByteArray): Long {
+                if (bytes.isEmpty()) return 0L
+                val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                return when (bytes.size) {
+                    1 -> buf.get().toLong()
+                    2 -> buf.short.toLong()
+                    4 -> buf.int.toLong()
+                    8 -> buf.long
+                    else -> bytes.first().toLong()
+                }
+            }
+
+            private fun readUtf16(bytes: ByteArray): String {
+                if (bytes.isEmpty()) return ""
+                val count = (bytes[0].toInt() and 0xFF) or ((bytes[1].toInt() and 0xFF) shl 8)
+                if (count <= 0) return ""
+                val chars = minOf(count * 2, bytes.size - 2)
+                return String(bytes, 2, chars, StandardCharsets.UTF_16LE)
+            }
+
+            fun parse(data: ByteArray): PropertyDesc {
+                val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+                val code = buf.int
+                val dataType = buf.short.toInt() and 0xFFFF
+                val getSet = buf.get().toInt() and 0xFF
+
+                val current = readValue(buf, dataType)
+                val factoryDefault = readValue(buf, dataType)
+                val flag = buf.int
+
+                var enumValues: List<ByteArray>? = null
+                var minValue: ByteArray? = null
+                var maxValue: ByteArray? = null
+                var stepSize: ByteArray? = null
+
+                if (flag and 0x0002 != 0) {
+                    // enum
+                    val count = buf.int
+                    val list = mutableListOf<ByteArray>()
+                    for (i in 0 until count) list.add(readValue(buf, dataType))
+                    enumValues = list
+                } else if (flag and 0x0001 != 0) {
+                    // range
+                    minValue = readValue(buf, dataType)
+                    maxValue = readValue(buf, dataType)
+                    stepSize = readValue(buf, dataType)
+                }
+
+                return PropertyDesc(code, dataType, getSet, current, factoryDefault, enumValues, minValue, maxValue, stepSize)
+            }
+
+            private fun readValue(buf: ByteBuffer, dataType: Int): ByteArray {
+                val (width, isArray, isString) = valueMeta(dataType)
+                if (isString) {
+                    val count = buf.short.toInt() and 0xFFFF
+                    val bytes = ByteArray(count * 2)
+                    buf.get(bytes)
+                    return bytes
+                }
+                if (isArray) {
+                    val count = buf.int
+                    return ByteArray(count * width).also { buf.get(it) }
+                }
+                val bytes = ByteArray(width)
+                buf.get(bytes)
+                return bytes
+            }
+
+            private fun valueMeta(dataType: Int): Triple<Int, Boolean, Boolean> {
+                val base = dataType and 0x0FFF
+                val width = when (base) {
+                    Ptp.TYPE_INT8, Ptp.TYPE_UINT8 -> 1
+                    Ptp.TYPE_INT16, Ptp.TYPE_UINT16 -> 2
+                    Ptp.TYPE_INT32, Ptp.TYPE_UINT32 -> 4
+                    Ptp.TYPE_INT64, Ptp.TYPE_UINT64 -> 8
+                    else -> 4
+                }
+                val isArray = dataType and 0x4000 != 0
+                val isString = dataType == Ptp.TYPE_STRING
+                return Triple(width, isArray, isString)
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "PtpDevice"
+    }
+}
