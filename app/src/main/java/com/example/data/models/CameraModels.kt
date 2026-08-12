@@ -17,6 +17,7 @@ data class CameraState(
     val aperture: String = "f/2.8",
     val exposureCompensation: String = "0.0 EV",
     val whiteBalance: String = "Auto (5500K)",
+    val exposureMode: String = "P",
     
     // Focus & Drive Parameters
     val focusMode: FocusMode = FocusMode.AF_C,
@@ -85,6 +86,7 @@ enum class SonyCameraModel(
 
 enum class FocusMode(val shortName: String, val fullName: String) {
     AF_S("AF-S", "单次自动对焦 (Single-shot AF)"),
+    AF_A("AF-A", "全自动对焦 (Automatic AF)"),
     AF_C("AF-C", "连续自动对焦 (Continuous AF)"),
     DMF("DMF", "直接手动对焦 (Direct Manual Focus)"),
     MF("MF", "手动对焦 (Manual Focus)")
@@ -104,6 +106,7 @@ enum class DriveMode(val displayName: String) {
     SINGLE("单张拍摄 (Single)"),
     CONT_HIGH_PLUS("连拍: Hi+ (10fps)"),
     CONT_HIGH("连拍: Hi (8fps)"),
+    CONT_MID("连拍: Mid (6fps)"),
     CONT_LOW("连拍: Lo (3fps)"),
     SELF_TIMER_2S("自拍定时: 2s"),
     SELF_TIMER_10S("自拍定时: 10s"),

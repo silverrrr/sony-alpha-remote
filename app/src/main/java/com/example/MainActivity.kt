@@ -91,6 +91,8 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.cameraState.collectAsState()
                 val presets by viewModel.presets.collectAsState()
                 val galleryMedia by viewModel.galleryMedia.collectAsState()
+                val liveViewFrame by viewModel.liveViewFrame.collectAsState()
+                val liveViewStatus by viewModel.liveViewStatus.collectAsState()
 
                 var selectedTabIndex by remember { mutableIntStateOf(0) }
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -259,7 +261,18 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    snackbarHost = {
+                        // Show snackbars just below the top app bar so the bottom
+                        // shutter bar stays visible.
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 88.dp, start = 16.dp, end = 16.dp)
+                            )
+                        }
+                    },
                     containerColor = CameraSurfaceDark
                 ) { innerPadding ->
                     Box(
@@ -290,7 +303,9 @@ class MainActivity : ComponentActivity() {
                                 onToggleZebra = viewModel::toggleZebra,
                                 onToggleHistogram = viewModel::toggleHistogram,
                                 onSetScene = viewModel::setLiveViewScene,
-                                onOpenGallery = { selectedTabIndex = 3 }
+                                onOpenGallery = { selectedTabIndex = 3 },
+                                liveViewFrame = liveViewFrame,
+                                liveViewStatus = liveViewStatus
                             )
 
                             1 -> CameraConnectScreen(
@@ -310,7 +325,8 @@ class MainActivity : ComponentActivity() {
                             3 -> GalleryScreen(
                                 galleryItems = galleryMedia,
                                 onDeleteMedia = viewModel::deleteGalleryMedia,
-                                onDeleteBatchMedia = viewModel::deleteBatchGalleryMedia
+                                onDeleteBatchMedia = viewModel::deleteBatchGalleryMedia,
+                                onDownloadToPhone = viewModel::downloadToPhone
                             )
                         }
                     }

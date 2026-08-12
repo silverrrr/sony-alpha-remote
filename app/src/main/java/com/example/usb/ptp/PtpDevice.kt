@@ -144,6 +144,164 @@ class PtpDevice(private val session: PtpSession) {
         }
     }
 
+    // =========================================================== Objects =====
+
+    /** List storage IDs (0x1004). */
+    fun getStorageIds(): IntArray? {
+        val result = session.rawTransaction(Ptp.OP_GET_STORAGE_IDS, expectData = true)
+        Log.d(TAG, "0x1004 -> code=0x${result.code.toString(16)} (${Ptp.responseName(result.code)}) " +
+            "data=${result.data?.size ?: 0}B")
+        if (!result.isOk || result.data == null) return null
+        val buf = ByteBuffer.wrap(result.data).order(ByteOrder.LITTLE_ENDIAN)
+        val count = buf.int
+        if (count < 0 || count > 64) return null
+        return IntArray(count) { buf.int }
+    }
+
+    /**
+     * List object handles (0x1007). A zero storage/format returns handles across all
+     * storages/formats.
+     */
+    fun getObjectHandles(storageId: Int = 0, formatCode: Int = 0): IntArray? {
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_GET_OBJECT_HANDLES,
+            params = intArrayOf(storageId, formatCode, 0),
+            expectData = true
+        )
+        if (!result.isOk || result.data == null) return null
+        val buf = ByteBuffer.wrap(result.data).order(ByteOrder.LITTLE_ENDIAN)
+        val count = buf.int
+        if (count < 0 || count > 1_000_000) return null
+        return IntArray(count) { buf.int }
+    }
+
+    /** Fetch object info (0x1008). */
+    fun getObjectInfo(handle: Int): ObjectInfo? {
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_GET_OBJECT_INFO,
+            params = intArrayOf(handle),
+            expectData = true
+        )
+        if (!result.isOk || result.data == null) return null
+        return try {
+            ObjectInfo.parse(result.data)
+        } catch (e: Exception) {
+            Log.w(TAG, "ObjectInfo parse failed: ${e.message}")
+            null
+        }
+    }
+
+    /** Download a full object (0x1009), e.g. a captured JPEG. */
+    fun getObject(handle: Int): ByteArray? {
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_GET_OBJECT,
+            params = intArrayOf(handle),
+            expectData = true
+        )
+        return if (result.isOk) result.data else null
+    }
+
+    /** Sony live view JPEG frame (0x9050). Returns raw JPEG bytes or null. */
+    fun getLiveViewData(): ByteArray? {
+        if (!session.isSony) return null
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SONY_GET_LIVE_VIEW_DATA,
+            expectData = true
+        )
+        if (!result.isOk || result.data == null) return null
+        return result.data
+    }
+
+    /** Drain pending IN data (events the camera pushed, e.g. ObjectAdded after capture). */
+    fun drainInput(): ByteArray = session.drainInput()
+
+    /** Register a hook for events (e.g. ObjectAdded 0xC201) read during any transaction. */
+    fun setEventHook(hook: ((PtpContainer.Container) -> Unit)?) {
+        session.onEvent = hook
+    }
+
+    /**
+     * Bulk-fetch all Sony ext device properties (0x9209). The returned blob is parsed
+     * into (code, rawValue) pairs; see [SonyPropParser].
+     */
+    fun getAllExtDevicePropInfo(): ByteArray? {
+        if (!session.isSony) return null
+        val result = session.rawTransaction(
+            opcode = Ptp.OP_SONY_SDIO_GET_ALL_EXT_DEVICE_PROP_INFO,
+            expectData = true
+        )
+        Log.d(TAG, "0x9209 -> code=0x${result.code.toString(16)} (${Ptp.responseName(result.code)}) " +
+            "data=${result.data?.size ?: 0}B")
+        if (!result.isOk || result.data == null) return null
+        return result.data
+    }
+
+    /** Parsed PTP ObjectInfo (PIMA 15740). */
+    data class ObjectInfo(
+        val storageId: Int,
+        val objectFormat: Int,
+        val protectionStatus: Int,
+        val compressedSize: Long,
+        val thumbFormat: Int,
+        val thumbCompressedSize: Long,
+        val thumbPixWidth: Int,
+        val thumbPixHeight: Int,
+        val imagePixWidth: Int,
+        val imagePixHeight: Int,
+        val imageBitDepth: Int,
+        val parentObject: Int,
+        val associationType: Int,
+        val associationDesc: Int,
+        val sequenceNumber: Int,
+        val fileName: String,
+        val captureDate: String,
+        val modificationDate: String,
+        val keywords: String
+    ) {
+        companion object {
+            fun parse(data: ByteArray): ObjectInfo {
+                if (data.size < 56) throw PtpException("ObjectInfo too short: ${data.size}")
+                val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+                val storageId = buf.int
+                val objectFormat = buf.short.toInt() and 0xFFFF
+                val protectionStatus = buf.short.toInt() and 0xFFFF
+                val compressedSize = buf.int.toLong() and 0xFFFFFFFFL
+                val thumbFormat = buf.short.toInt() and 0xFFFF
+                val thumbCompressedSize = buf.int.toLong() and 0xFFFFFFFFL
+                val thumbPixWidth = buf.int
+                val thumbPixHeight = buf.int
+                val imagePixWidth = buf.int
+                val imagePixHeight = buf.int
+                val imageBitDepth = buf.int
+                val parentObject = buf.int
+                val associationType = buf.short.toInt() and 0xFFFF
+                val associationDesc = buf.int
+                val sequenceNumber = buf.int
+                val fileName = readPtpHString(buf)
+                val captureDate = readPtpHString(buf)
+                val modificationDate = readPtpHString(buf)
+                val keywords = readPtpHString(buf)
+                return ObjectInfo(
+                    storageId, objectFormat, protectionStatus, compressedSize, thumbFormat,
+                    thumbCompressedSize, thumbPixWidth, thumbPixHeight, imagePixWidth, imagePixHeight,
+                    imageBitDepth, parentObject, associationType, associationDesc, sequenceNumber,
+                    fileName, captureDate, modificationDate, keywords
+                )
+            }
+
+            private fun readPtpHString(buf: ByteBuffer): String {
+                if (buf.remaining() < 2) return ""
+                val count = buf.short.toInt() and 0xFFFF
+                if (count == 0) return ""
+                val byteLen = count * 2
+                if (byteLen > buf.remaining()) return ""
+                val bytes = ByteArray(byteLen)
+                buf.get(bytes)
+                return String(bytes, 0, bytes.size - 2, StandardCharsets.UTF_16LE)
+            }
+        }
+    }
+
     private fun packValue(value: Long, width: Int): ByteArray? {
         val payload = ByteBuffer.allocate(width).order(ByteOrder.LITTLE_ENDIAN)
         when (width) {

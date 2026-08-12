@@ -162,6 +162,7 @@ object SonyValueCodecs {
         FocusMode.MF -> 0x0001
         FocusMode.AF_S -> 0x0002
         FocusMode.AF_C -> 0x0003
+        FocusMode.AF_A -> 0x0004
         FocusMode.DMF -> 0x0006
     }
 
@@ -169,6 +170,7 @@ object SonyValueCodecs {
         0x0001 -> FocusMode.MF
         0x0002 -> FocusMode.AF_S
         0x0003 -> FocusMode.AF_C
+        0x0004 -> FocusMode.AF_A
         0x0006 -> FocusMode.DMF
         else -> FocusMode.AF_C
     }
@@ -179,6 +181,7 @@ object SonyValueCodecs {
         DriveMode.SINGLE -> 0x00000001L
         DriveMode.CONT_HIGH_PLUS -> 0x00010002L
         DriveMode.CONT_HIGH -> 0x00010001L
+        DriveMode.CONT_MID -> 0x00010005L
         DriveMode.CONT_LOW -> 0x00010004L
         DriveMode.SELF_TIMER_2S -> 0x00030001L
         DriveMode.SELF_TIMER_10S -> 0x00030003L
@@ -189,10 +192,28 @@ object SonyValueCodecs {
         0x00000001L -> DriveMode.SINGLE
         0x00010002L -> DriveMode.CONT_HIGH_PLUS
         0x00010001L -> DriveMode.CONT_HIGH
+        0x00010005L -> DriveMode.CONT_MID
         0x00010004L -> DriveMode.CONT_LOW
         0x00030001L -> DriveMode.SELF_TIMER_2S
         0x00030003L -> DriveMode.SELF_TIMER_10S
         else -> DriveMode.SINGLE
+    }
+
+    /**
+     * Encode a drive mode for the camera's StillCaptureMode property (0x5013).
+     * Values calibrated on the A7R III via the physical dial:
+     * 0x0001=single, 0x8010=Hi+, 0x0002=Hi, 0x8015=Mid, 0x8012=Lo,
+     * 0x8005=self timer 2s, 0x8004=self timer 10s, 0x8537=bracketing.
+     */
+    fun encodeStillCaptureMode(mode: DriveMode): Int = when (mode) {
+        DriveMode.SINGLE -> 0x0001
+        DriveMode.CONT_HIGH_PLUS -> 0x8010
+        DriveMode.CONT_HIGH -> 0x0002
+        DriveMode.CONT_MID -> 0x8015
+        DriveMode.CONT_LOW -> 0x8012
+        DriveMode.SELF_TIMER_2S -> 0x8005
+        DriveMode.SELF_TIMER_10S -> 0x8004
+        DriveMode.BRACKETING -> 0x8537
     }
 
     // --------------------------------------------------------------- FocusArea

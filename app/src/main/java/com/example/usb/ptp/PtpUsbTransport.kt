@@ -27,7 +27,35 @@ class PtpUsbTransport(
     private val transactionId = AtomicLong(0L)
 
     /** Timeout (ms) for each bulk transfer. */
-    var timeoutMs: Int = 3000
+    var timeoutMs: Int = 10000
+
+    /**
+     * Drains any data the device already pushed to the IN pipe. Some cameras (notably
+     * Sony bodies in PC-Remote mode) immediately fill the IN endpoint with device
+     * events; a full IN pipe can make the device NAK bulk OUT transfers, which shows up
+     * as a write timeout. Returns the drained bytes for debugging.
+     */
+    fun drainPendingInput(maxWaitMs: Int = 1000): ByteArray {
+        val drained = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(bulkIn!!.maxPacketSize.coerceAtLeast(512))
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val n = connection.bulkTransfer(bulkIn, buf, 0, buf.size, 100)
+            if (n <= 0) break // idle (0) or error (-1): nothing more to drain
+            drained.write(buf, 0, n)
+        }
+        if (drained.size() > 0) {
+            Log.w(TAG, "drained ${drained.size()} bytes from IN pipe: ${drained.toByteArray().toHex()}")
+        }
+        return drained.toByteArray()
+    }
+
+    /**
+     * Hard cap for a single incoming container. Large enough for full-resolution RAW
+     * files (A7R III compressed RAW ~80MB) but still guards against a corrupt length
+     * field triggering a multi-GB allocation.
+     */
+    private val maxContainerSize = 512 * 1024 * 1024
 
     init {
         require(bulkIn != null && bulkOut != null) {
@@ -66,6 +94,8 @@ class PtpUsbTransport(
         onEvent: ((PtpContainer.Container) -> Unit)? = null
     ): TransactionResult {
         val id = nextTransactionId()
+        Log.v(TAG, "-> cmd 0x${opcode.toString(16)} tx=$id params=${params.joinToString(",") { "0x${it.toString(16)}" }}" +
+            (dataToSend?.let { " data=${it.size}B" } ?: ""))
         // Command container
         val cmd = PtpContainer.buildCommand(opcode, id, params)
         bulkWrite(cmd)
@@ -80,10 +110,19 @@ class PtpUsbTransport(
 
         val deadline = System.currentTimeMillis() + timeoutMs * 4
         while (System.currentTimeMillis() < deadline) {
-            val container = readContainer()
+            val container = try {
+                readContainer()
+            } catch (e: PtpException) {
+                Log.w(TAG, "transaction 0x${opcode.toString(16)} tx=$id read error: ${e.message}")
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "transaction 0x${opcode.toString(16)} tx=$id unexpected error: $e")
+                throw e
+            }
             when {
                 container.isData -> {
                     dataPayload = container.payload
+                    Log.v(TAG, "   data tx=${container.transactionId} ${container.payload.size}B")
                     if (expectData) {
                         // keep reading until response
                     } else if (dataToSend != null) {
@@ -92,9 +131,12 @@ class PtpUsbTransport(
                 }
                 container.isResponse -> {
                     response = container
+                    Log.d(TAG, "<- resp 0x${container.code.toString(16)} (${Ptp.responseName(container.code)}) tx=${container.transactionId} " +
+                        (dataPayload?.let { " data=${it.size}B" } ?: ""))
                     break
                 }
                 container.isEvent -> {
+                    Log.v(TAG, "   evt 0x${container.code.toString(16)} tx=${container.transactionId}")
                     onEvent?.invoke(container)
                 }
                 else -> {
@@ -103,7 +145,7 @@ class PtpUsbTransport(
             }
         }
 
-        val resp = response ?: throw PtpException("Transaction timed out (opcode 0x${opcode.toString(16)})")
+        val resp = response ?: throw PtpException("Transaction timed out (opcode 0x${opcode.toString(16)}, tx=$id, ${timeoutMs * 4}ms)")
         return TransactionResult(resp.code, resp.transactionId, resp.params(), dataPayload ?: dataToSend)
     }
 
@@ -138,37 +180,90 @@ class PtpUsbTransport(
         }
     }
 
-    /** Read a single container from the IN bulk pipe, reassembling multi-packet frames. */
+    /**
+     * Read a single container from the IN bulk pipe, reassembling multi-packet frames.
+     *
+     * Reads a full max-packet chunk up front: some cameras (Sony) STALL a bulk IN read
+     * that requests fewer bytes than their max packet size, so we never issue a short
+     * read for the 12-byte header.
+     */
     private fun readContainer(): PtpContainer.Container {
-        // Read the 12-byte header first
-        val header = ByteArray(12)
-        readFully(header, 12)
-        val len = (header[0].toInt() and 0xFF) or
-            ((header[1].toInt() and 0xFF) shl 8) or
-            ((header[2].toInt() and 0xFF) shl 16) or
-            ((header[3].toInt() and 0xFF) shl 24)
-        if (len < 12) throw PtpException("Invalid container length $len")
-        val full = ByteArray(len)
-        header.copyInto(full, 0)
-        if (len > 12) {
-            readFully(full, 12, len - 12)
+        val chunk = ByteArray(chunkSize)
+        val got = readChunk(chunk)
+        if (got < HEADER) throw PtpException("bulk read got only $got bytes (< 12 header)")
+        val len = le32(chunk, 0)
+        if (len < HEADER || len > maxContainerSize) {
+            throw PtpException("Invalid container length $len: ${chunk.toHex()}")
         }
-        val buf = ByteBuffer.wrap(full).order(ByteOrder.LITTLE_ENDIAN)
-        return PtpContainer.parse(buf)
+        if (len <= got) {
+            return parseContainer(chunk, 0, len)
+        }
+        // Container spans multiple packets: keep the first chunk and read the rest.
+        val full = ByteArray(len)
+        chunk.copyInto(full, 0, 0, got)
+        readFully(full, got, len - got)
+        return parseContainer(full, 0, len)
     }
+
+    /** Single bulk read of up to [chunk.size] bytes, retrying transient STALLs. */
+    private fun readChunk(buf: ByteArray): Int {
+        var retries = 0
+        while (true) {
+            val n = connection.bulkTransfer(bulkIn, buf, 0, buf.size, timeoutMs)
+            if (n >= 0) return n
+            retries++
+            if (retries > 5) throw PtpException("bulk read stalled (code $n) after $retries retries")
+            Thread.sleep(100L * retries)
+        }
+    }
+
+    private fun parseContainer(data: ByteArray, offset: Int, length: Int): PtpContainer.Container {
+        val buf = ByteBuffer.wrap(data, offset, length).order(ByteOrder.LITTLE_ENDIAN)
+        return try {
+            PtpContainer.parse(buf)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Malformed PTP container (${data.toHex()}): ${e.message}")
+            throw PtpException("Malformed PTP container: ${e.message}")
+        }
+    }
+
+    private fun le32(b: ByteArray, at: Int): Int =
+        (b[at].toInt() and 0xFF) or
+            ((b[at + 1].toInt() and 0xFF) shl 8) or
+            ((b[at + 2].toInt() and 0xFF) shl 16) or
+            ((b[at + 3].toInt() and 0xFF) shl 24)
+
+    /** Compact hex dump for debugging raw device responses. */
+    private fun ByteArray.toHex(): String =
+        take(256).joinToString(" ") { "%02x".format(it) } + if (size > 256) " ... (${size}B)" else ""
 
     private fun readFully(buffer: ByteArray, offset: Int = 0, count: Int = buffer.size) {
         var read = 0
+        var zeroPackets = 0
+        var consecutiveErrors = 0
+        val chunk = 64 * 1024 // cap each bulk read (large object downloads)
         while (read < count) {
-            val n = connection.bulkTransfer(bulkIn, buffer, offset + read, count - read, timeoutMs)
+            val want = minOf(chunk, count - read)
+            val n = connection.bulkTransfer(bulkIn, buffer, offset + read, want, timeoutMs)
             if (n < 0) {
-                throw PtpException("bulk read failed (code $n) after $read bytes")
-            }
-            if (n == 0) {
-                // zero-length packet: keep going but guard against infinite loop
-                if (read == 0) throw PtpException("bulk read returned 0 bytes")
+                // Sony bodies occasionally STALL the IN endpoint transiently while a
+                // large data response is being prepared; retry a few times before failing.
+                consecutiveErrors++
+                if (consecutiveErrors > 5) {
+                    throw PtpException("bulk read failed (code $n) after $read bytes")
+                }
+                Thread.sleep(150)
                 continue
             }
+            consecutiveErrors = 0
+            if (n == 0) {
+                // zero-length packet: a device may send one to terminate a transfer; a
+                // burst of them means the device went idle, so bail out instead of looping.
+                zeroPackets++
+                if (zeroPackets > 2) throw PtpException("bulk read stalled: consecutive zero-length packets")
+                continue
+            }
+            zeroPackets = 0
             read += n
         }
     }
@@ -179,6 +274,8 @@ class PtpUsbTransport(
 
     companion object {
         private const val TAG = "PtpUsbTransport"
+        private const val HEADER = 12
+        private const val chunkSize = 512
     }
 }
 

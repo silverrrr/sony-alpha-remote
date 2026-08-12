@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -46,6 +47,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -68,7 +70,9 @@ import com.example.ui.theme.ZebraYellow
 fun LiveViewMonitor(
     state: CameraState,
     onTouchFocus: (Float, Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    frame: Bitmap? = null,
+    liveViewStatus: String = ""
 ) {
     val context = LocalContext.current
 
@@ -103,8 +107,23 @@ fun LiveViewMonitor(
                 .fillMaxSize()
                 .align(Alignment.Center)
         ) {
-            // Live Preview Frame Image
-            if (imageResId != 0) {
+            // Live Preview Frame Image (real camera frame wins over the sample scene)
+            if (frame != null) {
+                Image(
+                    bitmap = frame.asImageBitmap(),
+                    contentDescription = "Live View Stream",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val normX = offset.x / size.width
+                                val normY = offset.y / size.height
+                                onTouchFocus(normX, normY)
+                            }
+                        }
+                )
+            } else if (imageResId != 0) {
                 Image(
                     painter = painterResource(id = imageResId),
                     contentDescription = "Live View Stream",
@@ -126,7 +145,10 @@ fun LiveViewMonitor(
                         .background(Color(0xFF18181C)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("实时监看画面载入中...", color = Color.White)
+                    Text(
+                        text = if (liveViewStatus.isNotBlank()) liveViewStatus else "实时监看画面载入中...",
+                        color = Color.White
+                    )
                 }
             }
 
@@ -290,6 +312,14 @@ fun LiveViewMonitor(
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = state.exposureMode,
+                        color = SonyOrange,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(

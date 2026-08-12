@@ -37,6 +37,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val cameraState: StateFlow<CameraState> = cameraRepository.cameraState
     val cameraEvents = cameraRepository.events
 
+    val liveViewFrame: StateFlow<android.graphics.Bitmap?> = cameraRepository.liveViewFrame
+    val liveViewStatus: StateFlow<String> = cameraRepository.liveViewStatus
+    val deviceStatus: StateFlow<String> = cameraRepository.deviceStatus
+
     val presets: StateFlow<List<PresetEntity>> = cameraRepository.allPresets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -49,7 +53,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        sonyUsbManager.unregisterReceivers()
+        sonyUsbManager.shutdown()
     }
 
     fun scanUsbDevices() {
@@ -89,4 +93,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deletePreset(id: Long) = cameraRepository.deletePreset(id)
     fun deleteGalleryMedia(id: Long) = cameraRepository.deleteGalleryMedia(id)
     fun deleteBatchGalleryMedia(ids: List<Long>) = cameraRepository.deleteBatchGalleryMedia(ids)
+    fun downloadToPhone(media: GalleryEntity) = cameraRepository.downloadToPhone(media)
 }

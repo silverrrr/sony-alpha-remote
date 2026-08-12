@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,16 +51,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +94,7 @@ fun GalleryScreen(
     galleryItems: List<GalleryEntity>,
     onDeleteMedia: (Long) -> Unit,
     onDeleteBatchMedia: (List<Long>) -> Unit = {},
+    onDownloadToPhone: (GalleryEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -236,6 +244,7 @@ fun GalleryScreen(
                             "drawable",
                             context.packageName
                         )
+                        val realBmp = rememberMediaBitmap(media.localUri)
 
                         Box(
                             modifier = Modifier
@@ -259,7 +268,14 @@ fun GalleryScreen(
                                     }
                                 }
                         ) {
-                            if (imageResId != 0) {
+                            if (realBmp != null) {
+                                Image(
+                                    bitmap = realBmp.asImageBitmap(),
+                                    contentDescription = media.fileName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (imageResId != 0) {
                                 Image(
                                     painter = painterResource(id = imageResId),
                                     contentDescription = media.fileName,
@@ -376,6 +392,12 @@ fun GalleryScreen(
         selectedItem?.let { media ->
             var showFocusOverlay by remember { mutableStateOf(true) }
             var isFocusMagnified by remember { mutableStateOf(false) }
+            var imgScale by remember { mutableFloatStateOf(1f) }
+            var imgOffset by remember { mutableStateOf(Offset.Zero) }
+            // Zoom center (normalized 0..1). The camera doesn't report the real focus
+            // point, so the user taps to set where 焦点放大 zooms into.
+            var zoomCenterX by remember { mutableFloatStateOf(0.5f) }
+            var zoomCenterY by remember { mutableFloatStateOf(0.5f) }
 
             Box(
                 modifier = Modifier
@@ -425,7 +447,12 @@ fun GalleryScreen(
 
                         // Large Preview Container with Focus Point & Focal Plane Lines Overlay
                         val imageResId = context.resources.getIdentifier("liveview_landscape_1786415393307", "drawable", context.packageName)
-                        if (imageResId != 0) {
+                        val realBmp = rememberMediaBitmap(media.localUri)
+                        // Focus-peaking edge overlay for real photos.
+                        val peakingOverlay = if (realBmp != null) {
+                            remember(media.id, realBmp) { createPeakingOverlay(realBmp) }
+                        } else null
+                        if (imageResId != 0 || realBmp != null) {
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -436,23 +463,65 @@ fun GalleryScreen(
                                 val boxWidth = maxWidth
                                 val boxHeight = maxHeight
 
-                                Image(
-                                    painter = painterResource(id = imageResId),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            if (isFocusMagnified) {
-                                                scaleX = 2.4f
-                                                scaleY = 2.4f
-                                                translationX = (0.5f - media.focusX) * size.width * 1.8f
-                                                translationY = (0.5f - media.focusY) * size.height * 1.8f
-                                            }
+                                // Manual zoom (pinch) + tap-to-center focus magnification.
+                                val effectiveScale = imgScale * (if (isFocusMagnified) 2.4f else 1f)
+                                val displayModifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = effectiveScale
+                                        scaleY = effectiveScale
+                                        translationX = imgOffset.x +
+                                            (if (isFocusMagnified) (0.5f - zoomCenterX) * size.width * 1.4f else 0f)
+                                        translationY = imgOffset.y +
+                                            (if (isFocusMagnified) (0.5f - zoomCenterY) * size.height * 1.4f else 0f)
+                                    }
+                                    .pointerInput(Unit) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            imgScale = (imgScale * zoom).coerceIn(1f, 6f)
+                                            imgOffset += pan
                                         }
-                                )
+                                    }
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { offset ->
+                                            zoomCenterX = (offset.x / size.width).coerceIn(0f, 1f)
+                                            zoomCenterY = (offset.y / size.height).coerceIn(0f, 1f)
+                                        }
+                                    }
 
-                                if (showFocusOverlay && !isFocusMagnified) {
+                                if (realBmp != null) {
+                                    Image(
+                                        bitmap = realBmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = displayModifier
+                                    )
+                                    // Focus-peaking overlay (red edge highlights).
+                                    if (showFocusOverlay && peakingOverlay != null) {
+                                        Image(
+                                            bitmap = peakingOverlay.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            alpha = 0.85f,
+                                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                                scaleX = effectiveScale
+                                                scaleY = effectiveScale
+                                                translationX = imgOffset.x +
+                                                    (if (isFocusMagnified) (0.5f - zoomCenterX) * size.width * 1.4f else 0f)
+                                                translationY = imgOffset.y +
+                                                    (if (isFocusMagnified) (0.5f - zoomCenterY) * size.height * 1.4f else 0f)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    Image(
+                                        painter = painterResource(id = imageResId),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = displayModifier
+                                    )
+                                }
+
+                                if (showFocusOverlay && !isFocusMagnified && realBmp == null) {
                                     // Focal Plane Axis Dashed Lines
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         val fx = size.width * media.focusX
@@ -634,7 +703,7 @@ fun GalleryScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { selectedItem = null },
+                                onClick = { onDownloadToPhone(media) },
                                 colors = ButtonDefaults.buttonColors(containerColor = SonyOrange),
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(8.dp)
@@ -676,4 +745,68 @@ fun ExifRow(label: String, value: String) {
         Text(text = label, fontSize = 11.sp, color = TextMuted)
         Text(text = value, fontSize = 11.sp, color = TextPrimary, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
     }
+}
+
+/** Load the real captured image (a local file path) if present; else null. */
+@Composable
+fun rememberMediaBitmap(localUri: String): Bitmap? {
+    val context = LocalContext.current
+    return remember(localUri) {
+        val isFile = localUri.startsWith("/") || localUri.startsWith(context.filesDir.absolutePath)
+        if (isFile && java.io.File(localUri).exists()) {
+            try {
+                decodeSampledBitmap(localUri)
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+}
+
+/** Decode a bitmap downsampled so it stays well under the canvas size limit. */
+private fun decodeSampledBitmap(path: String, maxDim: Int = 2048): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+        sample *= 2
+    }
+    return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+/**
+ * Build a Focus-Peaking style overlay: every high-contrast (in-focus edge) pixel is
+ * turned red. Composited over the image at partial alpha it looks like camera peaking.
+ */
+private fun createPeakingOverlay(src: Bitmap, threshold: Int = 50): Bitmap {
+    val w = src.width
+    val h = src.height
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val px = IntArray(w * h)
+    src.getPixels(px, 0, w, 0, 0, w, h)
+    val outPx = IntArray(w * h)
+    val red = 0xFFFF0000.toInt()
+    for (y in 1 until h - 1) {
+        val row = y * w
+        for (x in 1 until w - 1) {
+            val i = row + x
+            val gc = lum(px[i])
+            // Prefer edges around in-focus (mid-tones); skip blown highlights.
+            if (gc > 235) continue
+            val dx = kotlin.math.abs(lum(px[i - 1]) - lum(px[i + 1]))
+            val dy = kotlin.math.abs(lum(px[i - w]) - lum(px[i + w]))
+            if (dx > threshold || dy > threshold) outPx[i] = red
+        }
+    }
+    out.setPixels(outPx, 0, w, 0, 0, w, h)
+    return out
+}
+
+private fun lum(px: Int): Int {
+    val r = (px shr 16) and 0xFF
+    val g = (px shr 8) and 0xFF
+    val b = px and 0xFF
+    return (r * 299 + g * 587 + b * 114) / 1000
 }

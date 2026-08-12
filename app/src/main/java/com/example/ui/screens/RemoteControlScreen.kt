@@ -94,6 +94,8 @@ fun RemoteControlScreen(
     onToggleHistogram: (Boolean) -> Unit,
     onSetScene: (LiveViewScene) -> Unit,
     onOpenGallery: () -> Unit,
+    liveViewFrame: android.graphics.Bitmap? = null,
+    liveViewStatus: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -245,7 +247,9 @@ fun RemoteControlScreen(
                         LiveViewMonitor(
                             state = state,
                             onTouchFocus = onTouchFocus,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize(),
+                            frame = liveViewFrame,
+                            liveViewStatus = liveViewStatus
                         )
                     }
                 }
@@ -412,7 +416,9 @@ fun RemoteControlScreen(
                     LiveViewMonitor(
                         state = state,
                         onTouchFocus = onTouchFocus,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        frame = liveViewFrame,
+                        liveViewStatus = liveViewStatus
                     )
                 }
 

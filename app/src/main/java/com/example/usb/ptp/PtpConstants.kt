@@ -41,6 +41,9 @@ object Ptp {
     const val OP_GET_PARTIAL_OBJECT = 0x101F
     const val OP_INITIATE_CAPTURE = 0x100E
 
+    // ---- Sony live view (0x9050, protocol 3; not all bodies support it) ----
+    const val OP_SONY_GET_LIVE_VIEW_DATA = 0x9050
+
     // ---- Sony vendor extension (PTP_VENDOR_SONY from libgphoto2) ----
     const val VENDOR_SONY = 0x00000011
 
