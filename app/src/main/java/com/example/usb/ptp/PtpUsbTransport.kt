@@ -26,8 +26,11 @@ class PtpUsbTransport(
 
     private val transactionId = AtomicLong(0L)
 
-    /** Timeout (ms) for each bulk transfer. */
-    var timeoutMs: Int = 10000
+    /** Timeout (ms) for each bulk transfer. Short by default: a wedged camera that
+     *  STALLs its endpoints should fail fast so the polling loop can reconnect instead
+     *  of freezing for many seconds. Bulk reads of large containers use this per-packet
+     *  timeout too, which is plenty on a high-speed link. */
+    var timeoutMs: Int = 2000
 
     /**
      * Drains any data the device already pushed to the IN pipe. Some cameras (notably
@@ -108,7 +111,9 @@ class PtpUsbTransport(
         var dataPayload: ByteArray? = null
         var response: PtpContainer.Container? = null
 
-        val deadline = System.currentTimeMillis() + timeoutMs * 4
+        // Overall deadline for the whole transaction (command + data + response). Capped
+        // so a wedged camera never freezes the polling loop for more than a few seconds.
+        val deadline = System.currentTimeMillis() + (timeoutMs * 3).coerceIn(1000, 6000)
         while (System.currentTimeMillis() < deadline) {
             val container = try {
                 readContainer()
@@ -174,7 +179,11 @@ class PtpUsbTransport(
             val chunk = minOf(bytes.size - offset, maxPacket)
             val written = connection.bulkTransfer(bulkOut, bytes, offset, chunk, timeoutMs)
             if (written < 0) {
-                throw PtpException("bulk write failed at offset $offset (code $written)")
+                // A STALLed OUT endpoint (code -1) means the camera wedged — its IN pipe
+                // is full and it stopped accepting commands. Throwing a distinguishable
+                // exception lets callers trigger an automatic reconnect quickly instead
+                // of waiting out a long transaction timeout.
+                throw PtpStallException("bulk write failed at offset $offset (code $written)")
             }
             offset += written
         }
@@ -205,15 +214,27 @@ class PtpUsbTransport(
         return parseContainer(full, 0, len)
     }
 
-    /** Single bulk read of up to [chunk.size] bytes, retrying transient STALLs. */
+    /** Single bulk read of up to [chunk.size] bytes, retrying transient STALLs and
+     *  zero-length packets (a device may send a ZLP to terminate a multi-packet bulk
+     *  transfer whose length is a multiple of the max packet size). */
     private fun readChunk(buf: ByteArray): Int {
         var retries = 0
         while (true) {
             val n = connection.bulkTransfer(bulkIn, buf, 0, buf.size, timeoutMs)
-            if (n >= 0) return n
+            if (n > 0) return n
+            if (n == 0) {
+                // ZLP or transient idle: a 53KB live-view blob is exactly 106*512+…,
+                // so a trailing ZLP is normal. Retry a few times instead of failing.
+                retries++
+                if (retries > 3) throw PtpStallException("bulk read stalled: consecutive zero-length reads")
+                Thread.sleep(5L * retries)
+                continue
+            }
             retries++
-            if (retries > 5) throw PtpException("bulk read stalled (code $n) after $retries retries")
-            Thread.sleep(100L * retries)
+            // Keep STALL retries short: live view pulls frames continuously and a slow
+            // backoff here caps the achievable frame rate.
+            if (retries > 2) throw PtpStallException("bulk read stalled (code $n) after $retries retries")
+            Thread.sleep(50L * retries)
         }
     }
 
@@ -247,12 +268,12 @@ class PtpUsbTransport(
             val n = connection.bulkTransfer(bulkIn, buffer, offset + read, want, timeoutMs)
             if (n < 0) {
                 // Sony bodies occasionally STALL the IN endpoint transiently while a
-                // large data response is being prepared; retry a few times before failing.
+                // large data response is being prepared; retry briefly before failing.
                 consecutiveErrors++
-                if (consecutiveErrors > 5) {
-                    throw PtpException("bulk read failed (code $n) after $read bytes")
+                if (consecutiveErrors > 3) {
+                    throw PtpStallException("bulk read failed (code $n) after $read bytes")
                 }
-                Thread.sleep(150)
+                Thread.sleep(60)
                 continue
             }
             consecutiveErrors = 0
@@ -260,7 +281,7 @@ class PtpUsbTransport(
                 // zero-length packet: a device may send one to terminate a transfer; a
                 // burst of them means the device went idle, so bail out instead of looping.
                 zeroPackets++
-                if (zeroPackets > 2) throw PtpException("bulk read stalled: consecutive zero-length packets")
+                if (zeroPackets > 2) throw PtpStallException("bulk read stalled: consecutive zero-length packets")
                 continue
             }
             zeroPackets = 0
@@ -277,11 +298,14 @@ class PtpUsbTransport(
         val originalTimeout = timeoutMs
         var drained = 0
         try {
-            // Short timeout for the non-blocking poll
-            timeoutMs = 50
+            // Short timeout for the non-blocking poll.
+            timeoutMs = 30
             while (drained < maxEvents) {
                 val container = try {
-                    readContainer()
+                    // Single-attempt read: an idle IN pipe must return immediately
+                    // instead of going through readChunk's ZLP retry backoff, which
+                    // would add ~hundreds of ms per frame and tank the live-view rate.
+                    readContainerNoRetry()
                 } catch (e: PtpException) {
                     break // timeout / nothing pending
                 }
@@ -297,6 +321,25 @@ class PtpUsbTransport(
         return drained
     }
 
+    /** Single-attempt container read: returns immediately when the IN pipe is idle. */
+    private fun readContainerNoRetry(): PtpContainer.Container {
+        val chunk = ByteArray(chunkSize)
+        val got = connection.bulkTransfer(bulkIn, chunk, 0, chunk.size, timeoutMs)
+        if (got < HEADER) throw PtpException("bulk read got only $got bytes (< 12 header)")
+        val len = le32(chunk, 0)
+        if (len < HEADER || len > maxContainerSize) {
+            throw PtpException("Invalid container length $len: ${chunk.toHex()}")
+        }
+        if (len <= got) {
+            return parseContainer(chunk, 0, len)
+        }
+        // Continuation packets use the normal (ZLP-aware) read path.
+        val full = ByteArray(len)
+        chunk.copyInto(full, 0, 0, got)
+        readFully(full, got, len - got)
+        return parseContainer(full, 0, len)
+    }
+
     fun close() {
         // ownership of the UsbDeviceConnection is external (SonyUsbManager)
     }
@@ -309,4 +352,11 @@ class PtpUsbTransport(
 }
 
 /** Thrown when a PTP transaction fails at the transport/protocol level. */
-class PtpException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class PtpException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * Thrown when a bulk transfer reports a STALL (negative transfer code, typically -1).
+ * A STALLed endpoint means the camera's IN pipe is full and it stopped accepting
+ * commands; the connection should be torn down and re-opened rather than retried.
+ */
+class PtpStallException(message: String, cause: Throwable? = null) : PtpException(message, cause)

@@ -198,6 +198,11 @@ class PtpSession(private val transport: PtpUsbTransport) {
     /**
      * Low-level generic transaction passthrough for vendor operations that callers
      * (PtpDevice) implement on top of the standard session.
+     *
+     * The session-level [onEvent] hook is forwarded to the transport so that event
+     * containers arriving on the IN pipe during ANY transaction are dispatched (and
+     * consumed) instead of accumulating — a full IN pipe makes the camera STALL our
+     * bulk OUT writes, which shows up as live view freezing.
      */
     fun rawTransaction(
         opcode: Int,
@@ -205,12 +210,12 @@ class PtpSession(private val transport: PtpUsbTransport) {
         dataToSend: ByteArray? = null,
         expectData: Boolean = false
     ): PtpUsbTransport.TransactionResult {
-        return transport.transaction(opcode, params, dataToSend, expectData)
+        return transport.transaction(opcode, params, dataToSend, expectData, onEvent = onEvent)
     }
 
     /**
-     * GetObject: retrieve the data blob for an object handle. Used by Sony LiveView to
-     * pull a JPEG frame from the virtual handle 0xFFFFC002.
+     * GetObject: retrieve the current live-view frame blob. Per captured Sony PC traffic
+     * the frame is accessed via GetObjectInfo/GetObject with handle 0xFFFFC002.
      */
     fun getObject(objectHandle: Int, expectData: Boolean = true): ByteArray? {
         val result = rawTransaction(Ptp.OP_GET_OBJECT, intArrayOf(objectHandle), expectData = expectData)
@@ -218,8 +223,8 @@ class PtpSession(private val transport: PtpUsbTransport) {
     }
 
     /**
-     * GetObjectInfo: returns the size/type of the object. Sony uses this on the liveview
-     * virtual handle to confirm a frame is ready before GetObject.
+     * GetObjectInfo: confirm the live-view frame (handle 0xFFFFC002) is ready before
+     * GetObject.
      */
     fun getObjectInfo(objectHandle: Int): Boolean {
         val result = rawTransaction(Ptp.OP_GET_OBJECT_INFO, intArrayOf(objectHandle), expectData = true)
@@ -249,6 +254,13 @@ class PtpSession(private val transport: PtpUsbTransport) {
 
     /** Drain any pending IN data (e.g. ObjectAdded events after a capture). */
     fun drainInput(): ByteArray = transport.drainPendingInput()
+
+    /** Temporarily change the transport timeout; returns the previous value. */
+    fun setTimeout(ms: Int): Int {
+        val old = transport.timeoutMs
+        transport.timeoutMs = ms
+        return old
+    }
 
     /** Parsed PTP DeviceInfo (PIMA 15740). */
     data class DeviceInfo(

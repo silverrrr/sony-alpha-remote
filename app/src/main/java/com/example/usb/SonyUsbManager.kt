@@ -70,6 +70,9 @@ class SonyUsbManager(private val context: Context) {
     /** Serializes connects so a broadcast/scan can't open the device twice. */
     private var connectJob: Job? = null
 
+    /** The last Sony/PTP device we connected to, for automatic reconnect. */
+    @Volatile private var currentDevice: UsbDevice? = null
+
     /**
      * Serializes every PTP transaction on the session. [com.example.usb.ptp.PtpSession]
      * is NOT thread-safe, and live-view/property polling runs concurrently with user
@@ -206,6 +209,7 @@ class SonyUsbManager(private val context: Context) {
 
     /** Launch the blocking connect routine on the IO dispatcher with retry backoff. */
     private fun connectToUsbDeviceAsync(device: UsbDevice) {
+        currentDevice = device
         connectJob?.cancel()
         connectJob = scope.launch {
             var attempt = 0
@@ -227,6 +231,39 @@ class SonyUsbManager(private val context: Context) {
                         "camera USB may be stuck - please unplug & replug the cable")
                 }
             }
+        }
+    }
+
+    /**
+     * Auto-recovery for a STALLed camera: tear down the connection and re-open the device.
+     * The kernel re-runs SET_CONFIGURATION, which resets the camera's endpoints and clears
+     * the halt that Android cannot clear via a public API. Returns true if a real session
+     * was re-established.
+     */
+    fun forceReconnect(): Boolean {
+        val device = currentDevice ?: return false
+        Log.i(TAG, "forceReconnect: closing wedged connection and re-opening ${device.productName}")
+        connectJob?.cancel()
+        connectJob = null
+        try {
+            // Close the session with a short timeout so a wedged pipe fails fast
+            // instead of blocking this call for many seconds.
+            _ptpSession.value?.setTimeout(500)
+            _ptpSession.value?.close()
+        } catch (_: Exception) {}
+        _ptpSession.value = null
+        _ptpDevice.value = null
+        try { usbConnection?.close() } catch (_: Exception) {}
+        usbConnection = null
+        return try {
+            connectToUsbDevice(device)
+            val ok = !_isSimulatedMode.value && _ptpSession.value != null
+            Log.i(TAG, "forceReconnect: reconnected=$ok")
+            ok
+        } catch (e: Exception) {
+            Log.e(TAG, "forceReconnect failed: $e", e)
+            _isSimulatedMode.value = true
+            false
         }
     }
 

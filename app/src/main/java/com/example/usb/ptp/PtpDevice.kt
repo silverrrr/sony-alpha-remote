@@ -215,6 +215,13 @@ class PtpDevice(private val session: PtpSession) {
     /** Drain pending IN data (events the camera pushed, e.g. ObjectAdded after capture). */
     fun drainInput(): ByteArray = session.drainInput()
 
+    /**
+     * Poll for and drain pending event containers from the IN pipe (DevicePropChanged,
+     * ObjectAdded, ...). Returns the number drained. Keeps the IN pipe from filling up,
+     * which would otherwise make the camera STALL our bulk OUT writes.
+     */
+    fun drainEvents(maxEvents: Int = 8): Int = session.pollEvents().size
+
     /** Register a hook for events (e.g. ObjectAdded 0xC201) read during any transaction. */
     fun setEventHook(hook: ((PtpContainer.Container) -> Unit)?) {
         session.onEvent = hook
@@ -241,37 +248,67 @@ class PtpDevice(private val session: PtpSession) {
     /**
      * Grab one Sony LiveView frame and decode it to an [android.graphics.Bitmap].
      *
-     * Mechanism (from libgphoto2 library.c PTP_VENDOR_SONY):
+     * Mechanism (from libgphoto2 library.c PTP_VENDOR_SONY, confirmed by captured
+     * Sony PC remote traffic on an ILCE-7RM3):
      *  - the liveview frame is exposed as a virtual object handle 0xFFFFC002
-     *  - poll GetObjectInfo until it reports valid, then GetObject to fetch the blob
-     *  - the blob starts with a 4-byte little-endian offset to the JPEG SOI (0xFF 0xD8);
-     *    if a valid SOI is found at that offset we decode from there, else from byte 0
+     *  - poll GetObjectInfo(0x1008) on that handle; while it reports "no frame yet"
+     *    (AccessDenied) the body answers with an all-zero object info
+     *  - once a frame is ready, GetObject(0x1009) returns a ~54KB blob whose payload
+     *    starts with a 4-byte little-endian offset to the JPEG SOI (0xFF 0xD8)
      *
-     * @return decoded frame, or null if no frame is ready / decode failed.
+     * Each call uses a short bulk timeout so a wedged camera fails fast and the
+     * caller can trigger recovery instead of freezing the live-view loop.
+     *
+     * @return decoded frame, or null if no frame is ready / decode failed / STALL.
      */
     fun grabLiveViewFrame(): android.graphics.Bitmap? {
         if (!session.isSony) return null
-        // Poll object info; the camera may answer InvalidObjectHandle briefly on some bodies.
-        var infoReady = false
-        var retries = 0
-        while (retries < 3 && !infoReady) {
-            try {
-                infoReady = session.getObjectInfo(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE)
-            } catch (e: PtpException) {
-                // transient
+        val oldTimeout = session.setTimeout(600)
+        try {
+            // Drain pending events the camera may have pushed since the last frame.
+            try { session.pollEvents() } catch (_: Exception) {}
+
+            var blob: ByteArray? = null
+            var tries = 0
+            while (tries < 3) {
+                val result = try {
+                    session.rawTransaction(
+                        Ptp.OP_GET_OBJECT,
+                        intArrayOf(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE),
+                        expectData = true
+                    )
+                } catch (e: PtpStallException) {
+                    // Endpoint STALLed — rethrow so the caller can trigger reconnect.
+                    throw e
+                } catch (e: PtpException) {
+                    // Timeout / unresponsive: give up this tick; the caller's loop
+                    // retries shortly. Not a hard failure by itself.
+                    Log.w(TAG, "liveview GetObject error: ${e.message}")
+                    return null
+                }
+                if (result.isOk) {
+                    blob = result.data
+                    break
+                }
+                if (result.code != Ptp.RESPONSE_ACCESS_DENIED) {
+                    Log.v(TAG, "liveview GetObject -> 0x${result.code.toString(16)} (${Ptp.responseName(result.code)})")
+                    return null
+                }
+                // AccessDenied = frame not ready yet. Retry briefly with a short sleep;
+                // the main loop paces at ~30ms anyway so a failed tick just returns null.
+                Thread.sleep(15)
+                tries++
             }
-            if (!infoReady) Thread.sleep(20)
-            retries++
+            if (blob == null || blob.size < 4) return null
+
+            val jpegStart = findJpegStart(blob)
+            val jpegBytes = if (jpegStart > 0) blob.copyOfRange(jpegStart, blob.size) else blob
+            val bmp = decodeJpeg(jpegBytes)
+            if (bmp == null) Log.w(TAG, "liveview JPEG decode failed (${blob.size}B, jpegStart=$jpegStart)")
+            return bmp
+        } finally {
+            session.setTimeout(oldTimeout)
         }
-
-        val blob = session.getObject(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE) ?: return null
-        if (blob.size < 4) return null
-
-        // Parse the leading 4-byte offset; it points at the JPEG SOI in most payloads.
-        val jpegStart = findJpegStart(blob)
-
-        val jpegBytes = if (jpegStart > 0) blob.copyOfRange(jpegStart, blob.size) else blob
-        return decodeJpeg(jpegBytes)
     }
 
     /**

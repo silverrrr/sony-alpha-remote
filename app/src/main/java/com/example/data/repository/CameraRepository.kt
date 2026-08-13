@@ -28,6 +28,7 @@ import com.example.usb.SonyUsbManager
 import com.example.usb.ptp.Ptp
 import com.example.usb.ptp.PtpDevice
 import com.example.usb.ptp.PtpException
+import com.example.usb.ptp.PtpStallException
 import com.example.usb.ptp.SonyValueCodecs
 import androidx.core.content.edit
 import kotlin.time.Duration.Companion.milliseconds
@@ -167,7 +168,7 @@ class CameraRepository(
                     // ---- Watch ObjectInMemory (0xD215): auto-download photos taken with
                     //      the camera's own shutter button. ----
                     val now = System.currentTimeMillis()
-                    if (now - lastObjectPoll > 1000 && !isDownloading) {
+                    if (now - lastObjectPoll > 5000 && !isDownloading) {
                         lastObjectPoll = now
                         try {
                             val blob = sonyUsbManager.withPtpLock { dev.getAllExtDevicePropInfo() }
@@ -181,9 +182,12 @@ class CameraRepository(
                         } catch (_: Exception) {
                         }
                     }                    // ---- Live view ----
-                    // libgphoto2 reverse-engineering: Sony exposes the liveview frame as a
-                    // virtual object 0xFFFFC002, polled with GetObjectInfo/GetObject. Unlike
-                    // the vendor 0x9050 opcode this works on protocol-2 bodies too.
+                    // libgphoto2 reverse-engineering + captured Sony PC traffic: the
+                    // liveview frame is a virtual object 0xFFFFC002 polled with
+                    // GetObjectInfo (gate) then GetObject (fetch). Pacing is essential —
+                    // Sony bodies wedge (STALL the OUT endpoint) if the host polls the
+                    // frame faster than the body produces it or never drains the events
+                    // the camera keeps pushing to the IN pipe.
                     if (LIVE_VIEW_ENABLED && System.currentTimeMillis() > lvPausedUntil) {
                         try {
                             val bmp = sonyUsbManager.withPtpLock { dev.grabLiveViewFrame() }
@@ -192,24 +196,33 @@ class CameraRepository(
                                 _liveViewStatus.value = "实时取景中"
                                 _liveViewFrame.value = bmp
                             } else {
-                                lvFailStreak++
-                                if (lvFailStreak == 5) {
-                                    Log.w(TAG, "Live view returned no JPEG; pausing 30s")
-                                    _liveViewStatus.value = "实时取景不可用（此机型不支持 PTP 取景流）"
-                                    lvPausedUntil = System.currentTimeMillis() + 30000
-                                }
+                                // null = no new frame this tick (camera answered
+                                // AccessDenied / frame not ready) — this is NORMAL and
+                                // must NOT count toward a reconnect. The main loop just
+                                // retries next tick. Only real exceptions/STALLs trigger
+                                // the auto-reconnect below.
                             }
+                        } catch (e: PtpStallException) {
+                            // Endpoint STALLed: recover immediately.
+                            Log.w(TAG, "live view STALL; auto-reconnecting USB")
+                            try { sonyUsbManager.forceReconnect() } catch (_: Exception) {}
+                            lvPausedUntil = System.currentTimeMillis() + 1200
                         } catch (e: Exception) {
                             lvFailStreak++
-                            if (lvFailStreak == 5) lvPausedUntil = System.currentTimeMillis() + 30000
+                            if (lvFailStreak >= 3) {
+                                lvFailStreak = 0
+                                Log.w(TAG, "live view exception; auto-reconnecting USB")
+                                try { sonyUsbManager.forceReconnect() } catch (_: Exception) {}
+                                lvPausedUntil = System.currentTimeMillis() + 1200
+                            }
                         }
                     } else if (!LIVE_VIEW_ENABLED) {
                         _liveViewStatus.value = "实时取景未启用"
                     }
 
-                    // ---- Property / status refresh every 2s ----
+                    // ---- Property / status refresh every 4s ----
                     val now2 = System.currentTimeMillis()
-                    if (now2 - lastPropPoll > 2000) {
+                    if (now2 - lastPropPoll > 4000) {
                         lastPropPoll = now2
                         try {
                             val blob = sonyUsbManager.withPtpLock { dev.getAllExtDevicePropInfo() }
@@ -246,13 +259,31 @@ class CameraRepository(
                                     }
                                 }
                             }
+                        } catch (e: PtpStallException) {
+                            // A STALL means the camera's endpoints are wedged — recover
+                            // immediately instead of waiting for the streak counter.
+                            Log.w(TAG, "prop poll STALL (${e.message}); auto-reconnecting")
+                            propFailStreak = 0
+                            val ok = try { sonyUsbManager.forceReconnect() } catch (_: Exception) { false }
+                            if (!ok) {
+                                stallPauseUntil = System.currentTimeMillis() + 5000
+                            }
                         } catch (e: Exception) {
-                            // A STALLed/wedged camera must not be hammered: pause polling briefly.
+                            // A wedged camera must not be hammered: try an automatic
+                            // USB reconnect (resets the camera's endpoints), else pause.
                             propFailStreak++
                             Log.w(TAG, "prop poll failed (${e.message}); streak=$propFailStreak")
                             if (propFailStreak >= 3) {
-                                stallPauseUntil = System.currentTimeMillis() + 15000
                                 propFailStreak = 0
+                                Log.w(TAG, "camera STALL detected; attempting auto-reconnect")
+                                val ok = try {
+                                    sonyUsbManager.forceReconnect()
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (!ok) {
+                                    stallPauseUntil = System.currentTimeMillis() + 5000
+                                }
                             }
                         }
                     }
@@ -903,9 +934,11 @@ class CameraRepository(
     companion object {
         private const val TAG = "CameraRepository"
 
-        /** Live view uses libgphoto2's GetObject(0xFFFFC002) method, which works on both
-         *  protocol-2 and protocol-3 Sony bodies (unlike the vendor 0x9050 opcode that
-         *  STALLs protocol-2 cameras). */
+        /**
+         * Live view per captured Sony PC traffic: GetObjectInfo(0x1008) as a soft gate +
+         * GetObject(0x1009) on the live-view object handle 0xFFFFC002. Enabled to
+         * validate continuous frames.
+         */
         private const val LIVE_VIEW_ENABLED = true
     }
 }
