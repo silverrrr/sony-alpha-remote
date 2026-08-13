@@ -236,6 +236,106 @@ class PtpDevice(private val session: PtpSession) {
         return result.data
     }
 
+    // ========================================================== LiveView =====
+
+    /**
+     * Grab one Sony LiveView frame and decode it to an [android.graphics.Bitmap].
+     *
+     * Mechanism (from libgphoto2 library.c PTP_VENDOR_SONY):
+     *  - the liveview frame is exposed as a virtual object handle 0xFFFFC002
+     *  - poll GetObjectInfo until it reports valid, then GetObject to fetch the blob
+     *  - the blob starts with a 4-byte little-endian offset to the JPEG SOI (0xFF 0xD8);
+     *    if a valid SOI is found at that offset we decode from there, else from byte 0
+     *
+     * @return decoded frame, or null if no frame is ready / decode failed.
+     */
+    fun grabLiveViewFrame(): android.graphics.Bitmap? {
+        if (!session.isSony) return null
+        // Poll object info; the camera may answer InvalidObjectHandle briefly on some bodies.
+        var infoReady = false
+        var retries = 0
+        while (retries < 3 && !infoReady) {
+            try {
+                infoReady = session.getObjectInfo(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE)
+            } catch (e: PtpException) {
+                // transient
+            }
+            if (!infoReady) Thread.sleep(20)
+            retries++
+        }
+
+        val blob = session.getObject(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE) ?: return null
+        if (blob.size < 4) return null
+
+        // Parse the leading 4-byte offset; it points at the JPEG SOI in most payloads.
+        val jpegStart = findJpegStart(blob)
+
+        val jpegBytes = if (jpegStart > 0) blob.copyOfRange(jpegStart, blob.size) else blob
+        return decodeJpeg(jpegBytes)
+    }
+
+    /**
+     * Given a raw Sony liveview blob, return the byte offset where the JPEG SOI (0xFF 0xD8)
+     * begins. The blob starts with a 4-byte little-endian offset field; if it points at a
+     * valid SOI we use it, otherwise we fall back to 0 (some bodies return plain JPEG).
+     * Pure function, unit-testable.
+     */
+    companion object {
+        private const val TAG = "PtpDevice"
+
+        fun findJpegStart(blob: ByteArray): Int {
+            if (blob.size < 4) return 0
+            val offset = (blob[0].toInt() and 0xFF) or
+                ((blob[1].toInt() and 0xFF) shl 8) or
+                ((blob[2].toInt() and 0xFF) shl 16) or
+                ((blob[3].toInt() and 0xFF) shl 24)
+            val off = offset and 0x7FFFFFFF // strip potential sign bit from the uint32 field
+            if (off in 1 until blob.size - 1 &&
+                (blob[off].toInt() and 0xFF) == 0xFF &&
+                (blob[off + 1].toInt() and 0xFF) == 0xD8
+            ) {
+                return off
+            }
+            // No valid offset pointer: if the blob itself starts with a JPEG SOI, decode from 0.
+            return 0
+        }
+    }
+
+    private fun decodeJpeg(bytes: ByteArray): android.graphics.Bitmap? {
+        if (bytes.size < 4) return null
+        return try {
+            val opts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = 1
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (e: Exception) {
+            Log.w(TAG, "LiveView JPEG decode failed: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Move the focus point to normalized coordinates (0..1) using Sony's AFAreaPosition
+     * control (0xD2DC, UINT32 = X<<16 | Y). Mirrors libgphoto2 _put_Sony_SpotFocusArea.
+     * The camera must be in an AF mode with a Spot focus area.
+     */
+    fun setTouchFocus(normX: Float, normY: Float): Boolean {
+        if (!session.isSony) return false
+        val x = ((normX.coerceIn(0f, 1f)) * 0xFFFF).toInt().coerceIn(0, 0xFFFF)
+        val y = ((normY.coerceIn(0f, 1f)) * 0xFFFF).toInt().coerceIn(0, 0xFFFF)
+        val packed = ((x.toLong() shl 16) or y.toLong())
+        return setSonyControl(Ptp.PROP_SONY_AF_AREA_POSITION, packed, 4)
+    }
+
+    // ================================================= Appearance / PP =====
+
+    /**
+     * Re-read a property value (via the Sony get opcode) after a DevicePropChanged event,
+     * so the UI can refresh appearance / picture-profile / exposure data live.
+     */
+    fun readAppearanceProperty(propertyCode: Int): Long? = getSonyPropertyLong(propertyCode)
+
     /** Parsed PTP ObjectInfo (PIMA 15740). */
     data class ObjectInfo(
         val storageId: Int,
@@ -458,9 +558,5 @@ class PtpDevice(private val session: PtpSession) {
                 return Triple(width, isArray, isString)
             }
         }
-    }
-
-    companion object {
-        private const val TAG = "PtpDevice"
     }
 }

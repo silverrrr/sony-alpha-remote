@@ -89,6 +89,10 @@ class CameraRepository(
     @Volatile private var lastObjectAddedHandle: Int = 0
     private var eventHookRegistered = false
 
+    /** Timestamp of the latest DevicePropChanged (0xC203) event; used to force an
+     *  immediate appearance/PP refresh instead of waiting for the next 2s poll. */
+    @Volatile private var lastPropRefreshRequest = 0L
+
     /** True while a RAM-image download is in progress (prevents double downloads). */
     @Volatile private var isDownloading = false
 
@@ -132,11 +136,32 @@ class CameraRepository(
                     if (!eventHookRegistered) {
                         eventHookRegistered = true
                         dev.setEventHook { c ->
-                            if (c.isEvent && c.code == Ptp.EVENT_SONY_OBJECT_ADDED && c.payload.size >= 4) {
-                                lastObjectAddedHandle = c.payloadAsInt()
-                                Log.i(TAG, "ObjectAdded event -> handle=$lastObjectAddedHandle")
+                            if (c.isEvent) {
+                                when (c.code) {
+                                    Ptp.EVENT_SONY_OBJECT_ADDED -> {
+                                        if (c.payload.size >= 4) {
+                                            lastObjectAddedHandle = c.payloadAsInt()
+                                            Log.i(TAG, "ObjectAdded event -> handle=$lastObjectAddedHandle")
+                                        }
+                                    }
+                                    Ptp.EVENT_SONY_DEVICE_PROP_CHANGED -> {
+                                        // A device property changed (appearance / PP / exposure).
+                                        // Force an immediate prop refresh so the UI updates live.
+                                        lastPropRefreshRequest = System.currentTimeMillis()
+                                        Log.d(TAG, "DevicePropChanged event -> prop refresh scheduled")
+                                    }
+                                }
                             }
                         }
+                    }
+
+                    // A DevicePropChanged event forces an immediate (not 2s-later) refresh.
+                    val nowEvt = System.currentTimeMillis()
+                    if (lastPropRefreshRequest > 0 && nowEvt - lastPropRefreshRequest > 120 &&
+                        nowEvt - lastPropPoll > 120
+                    ) {
+                        lastPropPoll = 0L // force the poll below to run this iteration
+                        lastPropRefreshRequest = 0L
                     }
 
                     // ---- Watch ObjectInMemory (0xD215): auto-download photos taken with
@@ -156,23 +181,20 @@ class CameraRepository(
                         } catch (_: Exception) {
                         }
                     }                    // ---- Live view ----
-                    // Note: this body (protocol 2) does not support Sony 0x9050 and STALLs
-                    // the endpoint, which can wedge the camera. Live view is therefore
-                    // OFF by default; protocol-3 bodies can enable it.
+                    // libgphoto2 reverse-engineering: Sony exposes the liveview frame as a
+                    // virtual object 0xFFFFC002, polled with GetObjectInfo/GetObject. Unlike
+                    // the vendor 0x9050 opcode this works on protocol-2 bodies too.
                     if (LIVE_VIEW_ENABLED && System.currentTimeMillis() > lvPausedUntil) {
                         try {
-                            val frame = sonyUsbManager.withPtpLock { dev.getLiveViewData() }
-                            if (frame != null && frame.size > 2 &&
-                                frame[0] == 0xFF.toByte() && frame[1] == 0xD8.toByte()
-                            ) {
+                            val bmp = sonyUsbManager.withPtpLock { dev.grabLiveViewFrame() }
+                            if (bmp != null) {
                                 lvFailStreak = 0
                                 _liveViewStatus.value = "实时取景中"
-                                val bmp = BitmapFactory.decodeByteArray(frame, 0, frame.size)
-                                if (bmp != null) _liveViewFrame.value = bmp
+                                _liveViewFrame.value = bmp
                             } else {
                                 lvFailStreak++
                                 if (lvFailStreak == 5) {
-                                    Log.w(TAG, "Live view unsupported (0x9050 returned no JPEG); pausing 30s")
+                                    Log.w(TAG, "Live view returned no JPEG; pausing 30s")
                                     _liveViewStatus.value = "实时取景不可用（此机型不支持 PTP 取景流）"
                                     lvPausedUntil = System.currentTimeMillis() + 30000
                                 }
@@ -400,6 +422,24 @@ class CameraRepository(
                 focusPointY = y.coerceIn(0.1f, 0.9f),
                 isFocusLocked = true
             )
+        }
+        val dev = sonyUsbManager.ptpDevice.value
+        if (dev != null) {
+            // Real device: send the touch-focus position to the camera via ControlDevice
+            // (AFAreaPosition 0xD2DC, UINT32 = X<<16 | Y) inside the PTP lock.
+            scope.launch {
+                try {
+                    val ok = sonyUsbManager.withPtpLock { dev.setTouchFocus(x, y) }
+                    if (ok) {
+                        Log.d(TAG, "setTouchFocus($x, $y) -> camera OK")
+                    } else {
+                        Log.w(TAG, "setTouchFocus($x, $y) -> camera rejected")
+                        _events.emit(CameraEvent.MessageToast("触摸对焦被相机拒绝，请确认对焦区域为自由点"))
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "setTouchFocus failed: ${e.message}")
+                }
+            }
         }
         triggerVibration(30)
         scope.launch {
@@ -863,9 +903,9 @@ class CameraRepository(
     companion object {
         private const val TAG = "CameraRepository"
 
-        /** Sony 0x9050 live view is only supported on protocol-3 bodies; protocol-2
-         *  bodies (e.g. A7R III) STALL the endpoint and can wedge the camera, so it's
-         *  OFF by default. */
-        private const val LIVE_VIEW_ENABLED = false
+        /** Live view uses libgphoto2's GetObject(0xFFFFC002) method, which works on both
+         *  protocol-2 and protocol-3 Sony bodies (unlike the vendor 0x9050 opcode that
+         *  STALLs protocol-2 cameras). */
+        private const val LIVE_VIEW_ENABLED = true
     }
 }

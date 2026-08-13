@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -49,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -93,6 +95,12 @@ class MainActivity : ComponentActivity() {
                 val galleryMedia by viewModel.galleryMedia.collectAsState()
                 val liveViewFrame by viewModel.liveViewFrame.collectAsState()
                 val liveViewStatus by viewModel.liveViewStatus.collectAsState()
+
+                // In landscape the remote-control view is a full-bleed live view with
+                // translucent HUD panels, so the top/bottom app bars become translucent too.
+                val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val barColor = if (isLandscape) Color(0x6616161A) else CameraSurfaceDark
+                val barContainer = if (isLandscape) Color(0x6616161A) else CameraSurfaceDark
 
                 var selectedTabIndex by remember { mutableIntStateOf(0) }
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -224,15 +232,15 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = CameraSurfaceDark,
+                                containerColor = barContainer,
                                 titleContentColor = TextPrimary
                             )
                         )
                     },
                     bottomBar = {
                         NavigationBar(
-                            containerColor = CameraSurfaceDark,
-                            tonalElevation = 8.dp
+                            containerColor = barColor,
+                            tonalElevation = if (isLandscape) 0.dp else 8.dp
                         ) {
                             tabs.forEachIndexed { index, tab ->
                                 val isSelected = selectedTabIndex == index
@@ -255,7 +263,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     },
                                     colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = CameraSurfaceElevated
+                                        indicatorColor = if (isLandscape) Color(0x66FF5500) else CameraSurfaceElevated
                                     )
                                 )
                             }
@@ -273,7 +281,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     },
-                    containerColor = CameraSurfaceDark
+                    containerColor = barContainer
                 ) { innerPadding ->
                     Box(
                         modifier = Modifier

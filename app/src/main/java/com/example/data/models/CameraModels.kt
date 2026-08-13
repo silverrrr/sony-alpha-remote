@@ -1,5 +1,6 @@
 package com.example.data.models
 
+import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 
 /**
@@ -48,7 +49,11 @@ data class CameraState(
     val showZebra: Boolean = false,
     val zebraThreshold: Int = 70, // %
     val showHistogram: Boolean = true,
-    val liveViewScene: LiveViewScene = LiveViewScene.LANDSCAPE
+    val liveViewScene: LiveViewScene = LiveViewScene.LANDSCAPE,
+
+    // Real camera live view frame (null in simulation, or while no frame is ready)
+    val liveViewFrame: Bitmap? = null,
+    val liveViewStatus: String = ""
 )
 
 enum class ConnectionType(val displayName: String) {

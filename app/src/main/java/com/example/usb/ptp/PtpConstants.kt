@@ -60,6 +60,14 @@ object Ptp {
     const val SONY_PROTOCOL_2_00 = 0x0C8
     const val SONY_PROTOCOL_3_00 = 0x12C
 
+    /**
+     * Sony LiveView virtual object handle. LiveView frames are exposed as a pseudo object
+     * which the host polls with GetObjectInfo/GetObject. The returned blob begins with a
+     * 4-byte little-endian offset into the data pointing at the JPEG SOI (0xFF 0xD8).
+     * (reverse-engineered by libgphoto2, library.c PTP_VENDOR_SONY preview)
+     */
+    const val SONY_LIVEVIEW_OBJECT_HANDLE: Int = 0xFFFFC002.toInt()
+
     // ---- Sony device property codes (0xD0xx/0xD2xx) ----
     const val PROP_SONY_IRIS_MODE_SETTING = 0xD001
     const val PROP_SONY_FOCAL_DISTANCE_METER = 0xD004

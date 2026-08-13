@@ -24,10 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
@@ -42,8 +40,6 @@ import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -73,6 +69,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.db.GalleryEntity
@@ -388,344 +385,308 @@ fun GalleryScreen(
             )
         }
 
-        // Fullscreen Focus & EXIF Detail Modal Sheet
+        // Fullscreen Focus & EXIF Detail Modal: image on top (fills available space),
+        // detailed metadata as a separate panel BELOW the image (not an overlay).
         selectedItem?.let { media ->
             var showFocusOverlay by remember { mutableStateOf(true) }
             var isFocusMagnified by remember { mutableStateOf(false) }
             var imgScale by remember { mutableFloatStateOf(1f) }
             var imgOffset by remember { mutableStateOf(Offset.Zero) }
-            // Zoom center (normalized 0..1). The camera doesn't report the real focus
-            // point, so the user taps to set where 焦点放大 zooms into.
             var zoomCenterX by remember { mutableFloatStateOf(0.5f) }
             var zoomCenterY by remember { mutableFloatStateOf(0.5f) }
 
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.9f))
-                    .clickable { selectedItem = null },
-                contentAlignment = Alignment.Center
+                    .background(Color.Black)
             ) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = CameraSurfaceElevated),
-                    shape = RoundedCornerShape(16.dp),
+                // ===================== Top bar: filename + close =====================
+                Row(
                     modifier = Modifier
-                        .fillMaxWidth(0.94f)
-                        .clickable(enabled = false) {}
-                        .border(1.dp, SonyOrange, RoundedCornerShape(16.dp))
+                        .fillMaxWidth()
+                        .background(CameraSurfaceDark)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = media.fileName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "索尼 Alpha 焦平面与合焦点标注",
+                            fontSize = 9.sp,
+                            color = FocusGreen
+                        )
+                    }
+                    IconButton(onClick = { selectedItem = null }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = TextPrimary
+                        )
+                    }
+                }
+
+                // ===================== Image area (fills remaining space) =====================
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(Color.Black)
+                ) {
+                    val boxWidth = maxWidth
+                    val boxHeight = maxHeight
+                    val imageResId = context.resources.getIdentifier("liveview_landscape_1786415393307", "drawable", context.packageName)
+                    val realBmp = rememberMediaBitmap(media.localUri)
+                    val peakingOverlay = if (realBmp != null) {
+                        remember(media.id, realBmp) { createPeakingOverlay(realBmp) }
+                    } else null
+
+                    val effectiveScale = imgScale * (if (isFocusMagnified) 2.4f else 1f)
+                    val displayModifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = effectiveScale
+                            scaleY = effectiveScale
+                            translationX = imgOffset.x +
+                                (if (isFocusMagnified) (0.5f - zoomCenterX) * size.width * 1.4f else 0f)
+                            translationY = imgOffset.y +
+                                (if (isFocusMagnified) (0.5f - zoomCenterY) * size.height * 1.4f else 0f)
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                imgScale = (imgScale * zoom).coerceIn(1f, 6f)
+                                imgOffset += pan
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                zoomCenterX = (offset.x / size.width).coerceIn(0f, 1f)
+                                zoomCenterY = (offset.y / size.height).coerceIn(0f, 1f)
+                            }
+                        }
+
+                    if (realBmp != null) {
+                        Image(
+                            bitmap = realBmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = displayModifier
+                        )
+                        if (showFocusOverlay && peakingOverlay != null) {
+                            Image(
+                                bitmap = peakingOverlay.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                alpha = 0.85f,
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    scaleX = effectiveScale
+                                    scaleY = effectiveScale
+                                    translationX = imgOffset.x +
+                                        (if (isFocusMagnified) (0.5f - zoomCenterX) * size.width * 1.4f else 0f)
+                                    translationY = imgOffset.y +
+                                        (if (isFocusMagnified) (0.5f - zoomCenterY) * size.height * 1.4f else 0f)
+                                }
+                            )
+                        }
+                    } else {
+                        Image(
+                            painter = painterResource(id = imageResId),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = displayModifier
+                        )
+                    }
+
+                    // Focus plane / reticle overlay (only when not magnified).
+                    if (showFocusOverlay && !isFocusMagnified && realBmp == null) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val fx = size.width * media.focusX
+                            val fy = size.height * media.focusY
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.45f),
+                                start = Offset(0f, fy), end = Offset(size.width, fy),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                            )
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.45f),
+                                start = Offset(fx, 0f), end = Offset(fx, size.height),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
+                            )
+                        }
+
+                        val focusBoxWidth = 52.dp
+                        val focusBoxHeight = 52.dp
+                        val focusXDp = (boxWidth * media.focusX) - (focusBoxWidth / 2)
+                        val focusYDp = (boxHeight * media.focusY) - (focusBoxHeight / 2)
+
+                        Box(
+                            modifier = Modifier
+                                .offset(x = focusXDp, y = focusYDp)
+                                .size(focusBoxWidth, focusBoxHeight)
+                                .border(2.dp, FocusGreen, RoundedCornerShape(4.dp))
+                                .background(FocusGreen.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
+                        ) {
+                            if (media.isEyeAfLocked) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .align(Alignment.Center)
+                                        .border(1.5.dp, Color.White, RoundedCornerShape(2.dp))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .offset(y = (-14).dp)
+                                        .background(FocusGreen, RoundedCornerShape(3.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text("🎯 眼部AF", fontSize = 8.sp, color = Color.Black, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .align(Alignment.Center)
+                                        .background(FocusGreen, RoundedCornerShape(2.dp))
+                                )
+                            }
+                        }
+                    }
+
+                    // ---------- Top-right: focus/magnify controls (overlay on image) ----------
                     Column(
                         modifier = Modifier
-                            .padding(16.dp)
-                            .verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    text = media.fileName,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = "索尼 Alpha 焦平面与合焦点标注",
-                                    fontSize = 10.sp,
-                                    color = FocusGreen
-                                )
-                            }
-                            IconButton(onClick = { selectedItem = null }) {
-                                Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = TextPrimary)
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Large Preview Container with Focus Point & Focal Plane Lines Overlay
-                        val imageResId = context.resources.getIdentifier("liveview_landscape_1786415393307", "drawable", context.packageName)
-                        val realBmp = rememberMediaBitmap(media.localUri)
-                        // Focus-peaking edge overlay for real photos.
-                        val peakingOverlay = if (realBmp != null) {
-                            remember(media.id, realBmp) { createPeakingOverlay(realBmp) }
-                        } else null
-                        if (imageResId != 0 || realBmp != null) {
-                            BoxWithConstraints(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(220.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black)
-                            ) {
-                                val boxWidth = maxWidth
-                                val boxHeight = maxHeight
-
-                                // Manual zoom (pinch) + tap-to-center focus magnification.
-                                val effectiveScale = imgScale * (if (isFocusMagnified) 2.4f else 1f)
-                                val displayModifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = effectiveScale
-                                        scaleY = effectiveScale
-                                        translationX = imgOffset.x +
-                                            (if (isFocusMagnified) (0.5f - zoomCenterX) * size.width * 1.4f else 0f)
-                                        translationY = imgOffset.y +
-                                            (if (isFocusMagnified) (0.5f - zoomCenterY) * size.height * 1.4f else 0f)
-                                    }
-                                    .pointerInput(Unit) {
-                                        detectTransformGestures { _, pan, zoom, _ ->
-                                            imgScale = (imgScale * zoom).coerceIn(1f, 6f)
-                                            imgOffset += pan
-                                        }
-                                    }
-                                    .pointerInput(Unit) {
-                                        detectTapGestures { offset ->
-                                            zoomCenterX = (offset.x / size.width).coerceIn(0f, 1f)
-                                            zoomCenterY = (offset.y / size.height).coerceIn(0f, 1f)
-                                        }
-                                    }
-
-                                if (realBmp != null) {
-                                    Image(
-                                        bitmap = realBmp.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = displayModifier
-                                    )
-                                    // Focus-peaking overlay (red edge highlights).
-                                    if (showFocusOverlay && peakingOverlay != null) {
-                                        Image(
-                                            bitmap = peakingOverlay.asImageBitmap(),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            alpha = 0.85f,
-                                            modifier = Modifier.fillMaxSize().graphicsLayer {
-                                                scaleX = effectiveScale
-                                                scaleY = effectiveScale
-                                                translationX = imgOffset.x +
-                                                    (if (isFocusMagnified) (0.5f - zoomCenterX) * size.width * 1.4f else 0f)
-                                                translationY = imgOffset.y +
-                                                    (if (isFocusMagnified) (0.5f - zoomCenterY) * size.height * 1.4f else 0f)
-                                            }
-                                        )
-                                    }
-                                } else {
-                                    Image(
-                                        painter = painterResource(id = imageResId),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = displayModifier
-                                    )
-                                }
-
-                                if (showFocusOverlay && !isFocusMagnified && realBmp == null) {
-                                    // Focal Plane Axis Dashed Lines
-                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                        val fx = size.width * media.focusX
-                                        val fy = size.height * media.focusY
-
-                                        // Horizontal Focal Plane Axis Line
-                                        drawLine(
-                                            color = Color.White.copy(alpha = 0.45f),
-                                            start = Offset(0f, fy),
-                                            end = Offset(size.width, fy),
-                                            strokeWidth = 1.dp.toPx(),
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
-                                        )
-
-                                        // Vertical Focus Axis Line
-                                        drawLine(
-                                            color = Color.White.copy(alpha = 0.45f),
-                                            start = Offset(fx, 0f),
-                                            end = Offset(fx, size.height),
-                                            strokeWidth = 1.dp.toPx(),
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))
-                                        )
-                                    }
-
-                                    // Sony Focus Reticle Box
-                                    val focusBoxWidth = 52.dp
-                                    val focusBoxHeight = 52.dp
-                                    val focusXDp = (boxWidth * media.focusX) - (focusBoxWidth / 2)
-                                    val focusYDp = (boxHeight * media.focusY) - (focusBoxHeight / 2)
-
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = focusXDp, y = focusYDp)
-                                            .size(focusBoxWidth, focusBoxHeight)
-                                            .border(2.dp, FocusGreen, RoundedCornerShape(4.dp))
-                                            .background(FocusGreen.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
-                                    ) {
-                                        if (media.isEyeAfLocked) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(16.dp)
-                                                    .align(Alignment.Center)
-                                                    .border(1.5.dp, Color.White, RoundedCornerShape(2.dp))
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopCenter)
-                                                    .offset(y = (-14).dp)
-                                                    .background(FocusGreen, RoundedCornerShape(3.dp))
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = "🎯 眼部AF",
-                                                    fontSize = 8.sp,
-                                                    color = Color.Black,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .align(Alignment.Center)
-                                                    .background(FocusGreen, RoundedCornerShape(2.dp))
-                                            )
-                                        }
-                                    }
-
-                                    // Focus Point Info Badge at bottom-left
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(6.dp)
-                                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .background(FocusGreen, RoundedCornerShape(3.dp))
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "焦点位: ${(media.focusX * 100).toInt()}%, ${(media.focusY * 100).toInt()}% • ${media.focusAreaName}",
-                                                fontSize = 9.sp,
-                                                color = Color.White,
-                                                fontFamily = FontFamily.Monospace
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (isFocusMagnified) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(6.dp)
-                                            .background(SonyOrange, RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = "🔍 100% 焦点放大查焦",
-                                            fontSize = 10.sp,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Focus Plane Assistant Controls
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { showFocusOverlay = !showFocusOverlay },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(6.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = if (showFocusOverlay) FocusGreen else TextMuted
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CenterFocusStrong,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (showFocusOverlay) "焦平面: 显" else "焦平面: 隐", fontSize = 11.sp)
-                            }
-
-                            OutlinedButton(
-                                onClick = { isFocusMagnified = !isFocusMagnified },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(6.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = if (isFocusMagnified) SonyOrange else TextMuted
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = if (isFocusMagnified) Icons.Default.ZoomOut else Icons.Default.ZoomIn,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (isFocusMagnified) "100% 放大中" else "焦点放大", fontSize = 11.sp)
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // EXIF Info Table
-                        Column(
+                        IconButton(
+                            onClick = { showFocusOverlay = !showFocusOverlay },
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .background(CameraSurfaceDark, RoundedCornerShape(8.dp))
-                                .padding(12.dp)
+                                .size(36.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
                         ) {
-                            ExifRow("拍摄机型", media.cameraModel)
-                            ExifRow("镜头型号", media.focalLength)
-                            ExifRow("对焦点坐标", "X: ${(media.focusX * 100).toInt()}% / Y: ${(media.focusY * 100).toInt()}%")
-                            ExifRow("对焦模式", media.focusAreaName)
-                            ExifRow("合焦状态", if (media.isEyeAfLocked) "🎯 人眼/相位 AF (精准锁定)" else "🎯 单点 AF (合焦)")
-                            ExifRow("曝光参数", "ISO ${media.iso} • ${media.aperture} • ${media.shutterSpeed}")
-                            ExifRow("拍摄时间", SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(media.timestamp)))
-                            ExifRow("文件容量", String.format("%.2f MB", media.fileSizeBytes / 1_000_000f))
+                            Icon(
+                                imageVector = Icons.Default.CenterFocusStrong,
+                                contentDescription = "焦平面",
+                                tint = if (showFocusOverlay) FocusGreen else Color.White
+                            )
                         }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Actions
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        IconButton(
+                            onClick = { isFocusMagnified = !isFocusMagnified },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
                         ) {
-                            Button(
-                                onClick = { onDownloadToPhone(media) },
-                                colors = ButtonDefaults.buttonColors(containerColor = SonyOrange),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("下载到手机", fontSize = 12.sp)
-                            }
+                            Icon(
+                                imageVector = if (isFocusMagnified) Icons.Default.ZoomOut else Icons.Default.ZoomIn,
+                                contentDescription = "焦点放大",
+                                tint = if (isFocusMagnified) SonyOrange else Color.White
+                            )
+                        }
+                    }
 
-                            OutlinedButton(
-                                onClick = {
-                                    onDeleteMedia(media.id)
-                                    selectedItem = null
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RecRed),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Icon(imageVector = Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("删除照片", fontSize = 12.sp)
-                            }
+                    // ---------- Magnify indicator ----------
+                    if (isFocusMagnified) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                                .background(SonyOrange, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text("🔍 100% 焦点放大查焦", fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                // ===================== Detail panel BELOW the image =====================
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(CameraSurfaceDark)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    // First row: key exposure as compact chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InfoChip(label = "ISO", value = media.iso)
+                        InfoChip(label = "光圈", value = media.aperture)
+                        InfoChip(label = "快门", value = media.shutterSpeed)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InfoChip(label = "机型", value = media.cameraModel, weight = 1.6f)
+                        InfoChip(label = "镜头", value = media.focalLength, weight = 1.6f)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🎯 对焦 ${media.focusAreaName} • ${(media.focusX * 100).toInt()}%,${(media.focusY * 100).toInt()}%",
+                            fontSize = 10.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(media.timestamp)),
+                            fontSize = 10.sp,
+                            color = TextSecondary,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Actions: download + delete
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onDownloadToPhone(media) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SonyOrange),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("下载", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDeleteMedia(media.id)
+                                selectedItem = null
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RecRed),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("删除", fontSize = 12.sp)
                         }
                     }
                 }
@@ -734,16 +695,32 @@ fun GalleryScreen(
     }
 }
 
+/** Compact "label: value" metadata chip used in the photo detail footer.
+ *  Defined as a RowScope extension so the caller can use Modifier.weight(...). */
 @Composable
-fun ExifRow(label: String, value: String) {
+private fun androidx.compose.foundation.layout.RowScope.InfoChip(label: String, value: String, weight: Float = 1f) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+            .weight(weight)
+            .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(text = label, fontSize = 11.sp, color = TextMuted)
-        Text(text = value, fontSize = 11.sp, color = TextPrimary, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
+        Text(
+            text = label,
+            fontSize = 9.sp,
+            color = Color.White.copy(alpha = 0.6f),
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = value,
+            fontSize = 11.sp,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

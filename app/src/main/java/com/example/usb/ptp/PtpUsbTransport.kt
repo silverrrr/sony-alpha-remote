@@ -268,6 +268,35 @@ class PtpUsbTransport(
         }
     }
 
+    /**
+     * Try to drain any pending event containers from the IN pipe without sending a command.
+     * Uses a short bulk-read timeout so it returns quickly when no events are pending.
+     * Only event containers are surfaced; data/response containers are discarded.
+     */
+    fun drainEvents(maxEvents: Int = 8, onEvent: (PtpContainer.Container) -> Unit): Int {
+        val originalTimeout = timeoutMs
+        var drained = 0
+        try {
+            // Short timeout for the non-blocking poll
+            timeoutMs = 50
+            while (drained < maxEvents) {
+                val container = try {
+                    readContainer()
+                } catch (e: PtpException) {
+                    break // timeout / nothing pending
+                }
+                if (container.isEvent) {
+                    onEvent(container)
+                    drained++
+                }
+                // ignore data/response leftovers
+            }
+        } finally {
+            timeoutMs = originalTimeout
+        }
+        return drained
+    }
+
     fun close() {
         // ownership of the UsbDeviceConnection is external (SonyUsbManager)
     }

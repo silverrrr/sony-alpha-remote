@@ -129,139 +129,138 @@ fun RemoteControlScreen(
         val isWide = isLandscape || maxWidth > maxHeight
 
         if (isWide) {
-            // Landscape Wide Layout: Side-by-side Monitor & Control Panel
-            Row(modifier = Modifier.fillMaxSize()) {
-                // Left 68%: Live View Monitor with top toolbar
-                Column(
+            // Landscape Wide Layout: full-bleed live view as backdrop, with translucent
+            // "glass" panels floating on top (top toolbar + right control column).
+            Box(modifier = Modifier.fillMaxSize()) {
+                // ----- Full-screen live view backdrop -----
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LiveViewMonitor(
+                        state = state,
+                        onTouchFocus = onTouchFocus,
+                        modifier = Modifier.fillMaxSize(),
+                        frame = liveViewFrame,
+                        liveViewStatus = liveViewStatus
+                    )
+                }
+
+                // ----- Top translucent toolbar -----
+                Row(
                     modifier = Modifier
-                        .weight(0.68f)
-                        .fillMaxHeight()
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Color(0x6616161A))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Toolbar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(CameraSurfaceDark)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.ScreenRotation,
-                                    label = "旋转: $orientationLabel",
-                                    isActive = orientationMode != 0,
-                                    onClick = { toggleOrientation() }
-                                )
-                            }
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.GridOn,
-                                    label = state.showGrid.displayName,
-                                    isActive = state.showGrid != GridType.OFF,
-                                    onClick = {
-                                        val next = when (state.showGrid) {
-                                            GridType.OFF -> GridType.RULE_OF_THIRDS
-                                            GridType.RULE_OF_THIRDS -> GridType.GOLDEN_RATIO
-                                            GridType.GOLDEN_RATIO -> GridType.CROSSHAIR
-                                            GridType.CROSSHAIR -> GridType.OFF
-                                        }
-                                        onToggleGrid(next)
-                                    }
-                                )
-                            }
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.Visibility,
-                                    label = if (state.showPeaking) "峰值: ${state.peakingColor.label}" else "峰值: 关",
-                                    isActive = state.showPeaking,
-                                    onClick = {
-                                        if (!state.showPeaking) {
-                                            onTogglePeaking(true)
-                                        } else {
-                                            val nextColor = when (state.peakingColor) {
-                                                PeakingColor.RED -> PeakingColor.YELLOW
-                                                PeakingColor.YELLOW -> PeakingColor.CYAN
-                                                PeakingColor.CYAN -> PeakingColor.WHITE
-                                                PeakingColor.WHITE -> {
-                                                    onTogglePeaking(false)
-                                                    PeakingColor.RED
-                                                }
-                                            }
-                                            onSetPeakingColor(nextColor)
-                                        }
-                                    }
-                                )
-                            }
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.AspectRatio,
-                                    label = state.aspectRatio.label,
-                                    isActive = true,
-                                    onClick = {
-                                        val nextRatio = when (state.aspectRatio) {
-                                            AspectRatioMode.RATIO_3_2 -> AspectRatioMode.RATIO_16_9
-                                            AspectRatioMode.RATIO_16_9 -> AspectRatioMode.RATIO_1_1
-                                            AspectRatioMode.RATIO_1_1 -> AspectRatioMode.RATIO_235_1
-                                            AspectRatioMode.RATIO_235_1 -> AspectRatioMode.RATIO_3_2
-                                        }
-                                        onSetAspectRatio(nextRatio)
-                                    }
-                                )
-                            }
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.Tune,
-                                    label = if (state.showZebra) "斑马线: 70%" else "斑马线: 关",
-                                    isActive = state.showZebra,
-                                    onClick = { onToggleZebra(!state.showZebra) }
-                                )
-                            }
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.ShowChart,
-                                    label = if (state.showHistogram) "直方图: 开" else "直方图: 关",
-                                    isActive = state.showHistogram,
-                                    onClick = { onToggleHistogram(!state.showHistogram) }
-                                )
-                            }
-                            item {
-                                ToolChip(
-                                    icon = Icons.Default.Image,
-                                    label = state.liveViewScene.label.substringBefore(" "),
-                                    isActive = true,
-                                    onClick = {
-                                        val nextScene = if (state.liveViewScene == LiveViewScene.LANDSCAPE) LiveViewScene.PORTRAIT else LiveViewScene.LANDSCAPE
-                                        onSetScene(nextScene)
-                                    }
-                                )
-                            }
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.ScreenRotation,
+                                label = "旋转: $orientationLabel",
+                                isActive = orientationMode != 0,
+                                onClick = { toggleOrientation() }
+                            )
                         }
-                    }
-
-                    // Live Monitor View
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        LiveViewMonitor(
-                            state = state,
-                            onTouchFocus = onTouchFocus,
-                            modifier = Modifier.fillMaxSize(),
-                            frame = liveViewFrame,
-                            liveViewStatus = liveViewStatus
-                        )
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.GridOn,
+                                label = state.showGrid.displayName,
+                                isActive = state.showGrid != GridType.OFF,
+                                onClick = {
+                                    val next = when (state.showGrid) {
+                                        GridType.OFF -> GridType.RULE_OF_THIRDS
+                                        GridType.RULE_OF_THIRDS -> GridType.GOLDEN_RATIO
+                                        GridType.GOLDEN_RATIO -> GridType.CROSSHAIR
+                                        GridType.CROSSHAIR -> GridType.OFF
+                                    }
+                                    onToggleGrid(next)
+                                }
+                            )
+                        }
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.Visibility,
+                                label = if (state.showPeaking) "峰值: ${state.peakingColor.label}" else "峰值: 关",
+                                isActive = state.showPeaking,
+                                onClick = {
+                                    if (!state.showPeaking) {
+                                        onTogglePeaking(true)
+                                    } else {
+                                        val nextColor = when (state.peakingColor) {
+                                            PeakingColor.RED -> PeakingColor.YELLOW
+                                            PeakingColor.YELLOW -> PeakingColor.CYAN
+                                            PeakingColor.CYAN -> PeakingColor.WHITE
+                                            PeakingColor.WHITE -> {
+                                                onTogglePeaking(false)
+                                                PeakingColor.RED
+                                            }
+                                        }
+                                        onSetPeakingColor(nextColor)
+                                    }
+                                }
+                            )
+                        }
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.AspectRatio,
+                                label = state.aspectRatio.label,
+                                isActive = true,
+                                onClick = {
+                                    val nextRatio = when (state.aspectRatio) {
+                                        AspectRatioMode.RATIO_3_2 -> AspectRatioMode.RATIO_16_9
+                                        AspectRatioMode.RATIO_16_9 -> AspectRatioMode.RATIO_1_1
+                                        AspectRatioMode.RATIO_1_1 -> AspectRatioMode.RATIO_235_1
+                                        AspectRatioMode.RATIO_235_1 -> AspectRatioMode.RATIO_3_2
+                                    }
+                                    onSetAspectRatio(nextRatio)
+                                }
+                            )
+                        }
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.Tune,
+                                label = if (state.showZebra) "斑马线: 70%" else "斑马线: 关",
+                                isActive = state.showZebra,
+                                onClick = { onToggleZebra(!state.showZebra) }
+                            )
+                        }
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.ShowChart,
+                                label = if (state.showHistogram) "直方图: 开" else "直方图: 关",
+                                isActive = state.showHistogram,
+                                onClick = { onToggleHistogram(!state.showHistogram) }
+                            )
+                        }
+                        item {
+                            ToolChip(
+                                icon = Icons.Default.Image,
+                                label = state.liveViewScene.label.substringBefore(" "),
+                                isActive = true,
+                                onClick = {
+                                    val nextScene = if (state.liveViewScene == LiveViewScene.LANDSCAPE) LiveViewScene.PORTRAIT else LiveViewScene.LANDSCAPE
+                                    onSetScene(nextScene)
+                                }
+                            )
+                        }
                     }
                 }
 
-                // Right 32%: Control Panel & Shutter Button
+                // ----- Right translucent glass control column (floating over live view) -----
                 Column(
                     modifier = Modifier
-                        .weight(0.32f)
+                        .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .background(CameraSurfaceDark)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .padding(top = 52.dp, bottom = 52.dp, end = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x5516161A))
+                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .width(180.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ParameterControlPanel(
                         state = state,
@@ -273,7 +272,9 @@ fun RemoteControlScreen(
                         onUpdateFocusMode = onUpdateFocusMode,
                         onUpdateFocusArea = onUpdateFocusArea,
                         onUpdateDriveMode = onUpdateDriveMode,
-                        onUpdatePictureProfile = onUpdatePictureProfile
+                        onUpdatePictureProfile = onUpdatePictureProfile,
+                        modifier = Modifier.weight(1f, fill = false),
+                        translucent = true
                     )
 
                     ShutterAndFocusBar(
@@ -281,7 +282,8 @@ fun RemoteControlScreen(
                         onTriggerShutter = onTriggerShutter,
                         onToggleVideoRecord = onToggleVideoRecord,
                         onManualFocusNudge = onManualFocusNudge,
-                        onOpenGallery = onOpenGallery
+                        onOpenGallery = onOpenGallery,
+                        translucent = true
                     )
                 }
             }

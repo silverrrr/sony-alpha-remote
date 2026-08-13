@@ -205,7 +205,46 @@ class PtpSession(private val transport: PtpUsbTransport) {
         dataToSend: ByteArray? = null,
         expectData: Boolean = false
     ): PtpUsbTransport.TransactionResult {
-        return transport.transaction(opcode, params, dataToSend, expectData, onEvent)
+        return transport.transaction(opcode, params, dataToSend, expectData)
+    }
+
+    /**
+     * GetObject: retrieve the data blob for an object handle. Used by Sony LiveView to
+     * pull a JPEG frame from the virtual handle 0xFFFFC002.
+     */
+    fun getObject(objectHandle: Int, expectData: Boolean = true): ByteArray? {
+        val result = rawTransaction(Ptp.OP_GET_OBJECT, intArrayOf(objectHandle), expectData = expectData)
+        return if (result.isOk) result.data else null
+    }
+
+    /**
+     * GetObjectInfo: returns the size/type of the object. Sony uses this on the liveview
+     * virtual handle to confirm a frame is ready before GetObject.
+     */
+    fun getObjectInfo(objectHandle: Int): Boolean {
+        val result = rawTransaction(Ptp.OP_GET_OBJECT_INFO, intArrayOf(objectHandle), expectData = true)
+        return result.isOk
+    }
+
+    /**
+     * Poll for pending event containers (Sony DevicePropChanged, ObjectAdded, ...).
+     * Returns a list of (eventCode, param1) pairs drained from the IN pipe.
+     * Callers use this to react to property changes (appearance/PP refresh) and capture
+     * completion. Returns empty list when nothing is pending.
+     */
+    fun pollEvents(): List<Pair<Int, Int>> {
+        val events = mutableListOf<Pair<Int, Int>>()
+        // The transport reads one container per transaction; to drain events without a
+        // command we do a lightweight read attempt with a short timeout.
+        return try {
+            transport.drainEvents(maxEvents = 8, onEvent = { c ->
+                val p = c.params()
+                events.add(c.code to (p.getOrNull(0) ?: 0))
+            })
+            events
+        } catch (e: PtpException) {
+            events
+        }
     }
 
     /** Drain any pending IN data (e.g. ObjectAdded events after a capture). */

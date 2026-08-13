@@ -76,6 +76,31 @@ class SonyProtocolConstantsTest {
         assertEquals(2, widthOf(Ptp.PROP_SONY_QX_WHITE_BALANCE))
     }
 
+    @Test
+    fun `liveview object handle is signed int for wire`() {
+        // 0xFFFFC002 as a signed Int is negative but the uint32 on the wire is correct.
+        assertEquals(0xFFFFC002u, Ptp.SONY_LIVEVIEW_OBJECT_HANDLE.toUInt())
+    }
+
+    @Test
+    fun `liveview offset field points at jpeg soi`() {
+        // Blob: 4-byte LE offset = 8, then 4 bytes filler, then JPEG SOI.
+        val blob = byteArrayOf(8, 0, 0, 0, 0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xFF.toByte(), 0xD8.toByte(), 1, 2)
+        assertEquals(8, PtpDevice.findJpegStart(blob))
+    }
+
+    @Test
+    fun `plain jpeg blob falls back to zero offset`() {
+        // No offset header that points at a valid SOI -> start at 0.
+        val blob = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3)
+        assertEquals(0, PtpDevice.findJpegStart(blob))
+    }
+
+    @Test
+    fun `liveview too-short blob is zero`() {
+        assertEquals(0, PtpDevice.findJpegStart(byteArrayOf(0xFF.toByte())))
+    }
+
     private fun widthOf(code: Int): Int = when (code) {
         Ptp.PROP_SONY_QX_APERTURE, Ptp.PROP_SONY_SHUTTER_SPEED2,
         Ptp.PROP_SONY_ISO2, Ptp.PROP_SONY_QX_DRIVE_MODE, Ptp.PROP_SONY_FOCUS_AREA -> 4

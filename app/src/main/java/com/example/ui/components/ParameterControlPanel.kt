@@ -69,7 +69,10 @@ fun ParameterControlPanel(
     onUpdateFocusArea: (FocusArea) -> Unit,
     onUpdateDriveMode: (DriveMode) -> Unit,
     onUpdatePictureProfile: (PictureProfile) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** When true (landscape overlay style) the panel uses a translucent background so the
+     *  live-view behind it shows through. */
+    translucent: Boolean = false
 ) {
     var activeParam by remember { mutableStateOf(ActiveParameter.NONE) }
 
@@ -82,8 +85,8 @@ fun ParameterControlPanel(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(CameraSurfaceDark)
-            .border(1.dp, CameraBorderDark)
+            .background(if (translucent) Color(0x6616161A) else CameraSurfaceDark)
+            .border(1.dp, CameraBorderDark.copy(alpha = if (translucent) 0.35f else 1f))
             .padding(vertical = 8.dp)
     ) {
         // Main Quick Dial Row

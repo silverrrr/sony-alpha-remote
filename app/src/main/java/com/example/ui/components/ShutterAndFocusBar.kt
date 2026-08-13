@@ -60,15 +60,18 @@ fun ShutterAndFocusBar(
     onToggleVideoRecord: () -> Unit,
     onManualFocusNudge: (Float) -> Unit,
     onOpenGallery: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** When true (landscape overlay style) the panel uses a translucent background so the
+     *  live-view behind it shows through. */
+    translucent: Boolean = false
 ) {
     var isHalfPressing by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(CameraSurfaceDark)
-            .border(1.dp, CameraBorderDark)
+            .background(if (translucent) Color(0x6616161A) else CameraSurfaceDark)
+            .border(1.dp, CameraBorderDark.copy(alpha = if (translucent) 0.35f else 1f))
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         // Manual Focus Fine Nudge Row (when MF or DMF active)
