@@ -9,8 +9,8 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 /.idea/vcs.xml
-.idea/*
-.omo/*
+.idea/
+.omo/
 .DS_Store
 /build
 /captures

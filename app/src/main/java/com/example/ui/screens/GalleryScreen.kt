@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -67,6 +68,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -228,20 +232,24 @@ fun GalleryScreen(
                 }
 
                 // Grid View
+                // Resolve the mock preview drawable ONCE (it's shared by every cell), instead of
+                // doing a resource lookup per item per recomposition.
+                val mockImageResId = remember {
+                    context.resources.getIdentifier(
+                        "liveview_landscape_1786415393307",
+                        "drawable",
+                        context.packageName
+                    )
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(galleryItems) { media ->
+                    items(galleryItems, key = { it.id }) { media ->
                         val isSelected = selectedIds.contains(media.id)
-                        val imageResId = context.resources.getIdentifier(
-                            "liveview_landscape_1786415393307",
-                            "drawable",
-                            context.packageName
-                        )
-                        val realBmp = rememberMediaBitmap(media.localUri)
+                        val filePath = rememberMediaPath(media.localUri)
 
                         Box(
                             modifier = Modifier
@@ -265,16 +273,21 @@ fun GalleryScreen(
                                     }
                                 }
                         ) {
-                            if (realBmp != null) {
-                                Image(
-                                    bitmap = realBmp.asImageBitmap(),
+                            if (filePath != null) {
+                                // Real captured image: Coil async load, auto-downsample to the
+                                // grid cell size, LRU memory cache so scrolling/reopening is instant.
+                                AsyncImage(
+                                    model = filePath,
                                     contentDescription = media.fileName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                            } else if (imageResId != 0) {
-                                Image(
-                                    painter = painterResource(id = imageResId),
+                            } else if (mockImageResId != 0) {
+                                // Mock preview drawable: Coil decodes OFF the main thread and caches
+                                // the downsampled bitmap, so a large gallery no longer blocks the UI
+                                // on a synchronous full-size decode per cell when the tab opens.
+                                AsyncImage(
+                                    model = mockImageResId,
                                     contentDescription = media.fileName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -724,26 +737,41 @@ private fun androidx.compose.foundation.layout.RowScope.InfoChip(label: String, 
     }
 }
 
-/** Load the real captured image (a local file path) if present; else null. */
+/** Return the on-disk file path of a real captured image, or null for mock URIs.
+ *  The File.exists() probe runs on an IO dispatcher so grid cells never block the UI thread. */
 @Composable
-fun rememberMediaBitmap(localUri: String): Bitmap? {
+fun rememberMediaPath(localUri: String): String? {
     val context = LocalContext.current
-    return remember(localUri) {
-        val isFile = localUri.startsWith("/") || localUri.startsWith(context.filesDir.absolutePath)
-        if (isFile && java.io.File(localUri).exists()) {
-            try {
-                decodeSampledBitmap(localUri)
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
+    return produceState<String?>(initialValue = null, localUri) {
+        value = withContext(Dispatchers.IO) {
+            val isFile = localUri.startsWith("/") || localUri.startsWith(context.filesDir.absolutePath)
+            if (isFile && java.io.File(localUri).exists()) localUri else null
         }
-    }
+    }.value
 }
 
+/**
+ * Load the real captured image (a local file path) if present; else null.
+ * Decodes OFF the main thread so a big gallery never blocks the UI on open.
+ */
+@Composable
+fun rememberMediaBitmap(localUri: String, maxDim: Int = 1200): Bitmap? {
+    val context = LocalContext.current
+    val isFile = localUri.startsWith("/") || localUri.startsWith(context.filesDir.absolutePath)
+    val path = if (isFile && java.io.File(localUri).exists()) localUri else null
+    return produceState<Bitmap?>(initialValue = null, localUri, path, maxDim) {
+        value = if (path != null) decodeSampledBitmapAsync(path, maxDim) else null
+    }.value
+}
+
+/** Decode a bitmap downsampled, off the main thread. */
+private suspend fun decodeSampledBitmapAsync(path: String, maxDim: Int = 1200): Bitmap? =
+    withContext(Dispatchers.IO) {
+        decodeSampledBitmap(path, maxDim)
+    }
+
 /** Decode a bitmap downsampled so it stays well under the canvas size limit. */
-private fun decodeSampledBitmap(path: String, maxDim: Int = 2048): Bitmap? {
+private fun decodeSampledBitmap(path: String, maxDim: Int = 1200): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     var sample = 1
@@ -756,7 +784,16 @@ private fun decodeSampledBitmap(path: String, maxDim: Int = 2048): Bitmap? {
 /**
  * Build a Focus-Peaking style overlay: every high-contrast (in-focus edge) pixel is
  * turned red. Composited over the image at partial alpha it looks like camera peaking.
+ * Computed off the main thread; downsampled input keeps it fast.
  */
+@Composable
+fun rememberPeakingOverlay(src: Bitmap?, id: Long): Bitmap? {
+    if (src == null) return null
+    return produceState<Bitmap?>(initialValue = null, id, src) {
+        value = withContext(Dispatchers.IO) { createPeakingOverlay(src) }
+    }.value
+}
+
 private fun createPeakingOverlay(src: Bitmap, threshold: Int = 50): Bitmap {
     val w = src.width
     val h = src.height

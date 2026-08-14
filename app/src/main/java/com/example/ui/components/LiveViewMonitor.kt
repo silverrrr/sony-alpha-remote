@@ -288,6 +288,48 @@ fun LiveViewMonitor(
                 }
             }
 
+            // Focus confirmation indicator.
+            // Locked state -> a compact green crosshair reticle in the blank bottom-left
+            // corner (AF-lock indicator), instead of a centered text badge.
+            if (state.isFocusLocked) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 16.dp, bottom = 18.dp)
+                        .size(54.dp)
+                ) {
+                    val c = center
+                    val r = size.minDimension * 0.26f
+                    val stroke = 2.dp.toPx()
+                    val tick = r * 0.8f
+                    // Outer ring
+                    drawCircle(FocusGreen, radius = r, center = c, style = Stroke(width = stroke))
+                    // Crosshair ticks extending outward from the ring (N/E/S/W)
+                    drawLine(FocusGreen, Offset(c.x, c.y - r), Offset(c.x, c.y - r - tick), strokeWidth = stroke)
+                    drawLine(FocusGreen, Offset(c.x + r, c.y), Offset(c.x + r + tick, c.y), strokeWidth = stroke)
+                    drawLine(FocusGreen, Offset(c.x, c.y + r), Offset(c.x, c.y + r + tick), strokeWidth = stroke)
+                    drawLine(FocusGreen, Offset(c.x - r, c.y), Offset(c.x - r - tick, c.y), strokeWidth = stroke)
+                    // Center dot
+                    drawCircle(FocusGreen, radius = 2.dp.toPx(), center = c)
+                }
+            } else if (state.focusStatusText.isNotEmpty() && state.focusStatusText != "合焦 ✅ (AF-S)" && state.focusStatusText != "合焦 ✅ (AF-C)") {
+                // Non-focused / tracking status: subtle grey text in the same blank corner.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 16.dp, bottom = 18.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = state.focusStatusText,
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             // Top Status HUD Overlay
             Row(
                 modifier = Modifier
@@ -408,6 +450,7 @@ fun LiveViewMonitor(
             if (state.showHistogram) {
                 HistogramView(
                     isoValue = state.iso,
+                    histogram = state.liveHistogram,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(bottom = 12.dp, end = 12.dp)

@@ -48,6 +48,7 @@ import com.example.ui.theme.CameraBorderDark
 import com.example.ui.theme.CameraSurfaceDark
 import com.example.ui.theme.CameraSurfaceElevated
 import com.example.ui.theme.FocusGreen
+import com.example.ui.theme.RecRed
 import com.example.ui.theme.SonyOrange
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -58,6 +59,9 @@ fun CameraConnectScreen(
     state: CameraState,
     onRescanUsb: () -> Unit,
     onSelectSimulatedModel: (SonyCameraModel) -> Unit,
+    onDisconnectPtp: () -> Unit = {},
+    onReconnectPtp: () -> Unit = {},
+    hasPtpSession: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -128,6 +132,47 @@ fun CameraConnectScreen(
                         Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("重新扫描 USB 设备", fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // PTP session management: graceful disconnect + forced reconnect.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDisconnectPtp,
+                            enabled = hasPtpSession,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RecRed),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(imageVector = Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("断开 PTP", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = onReconnectPtp,
+                            enabled = hasPtpSession,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FocusGreen),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("重连 PTP", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (!hasPtpSession) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "未检测到真实 PTP 会话：断开 / 重连按钮仅在有 USB 相机链路时可用",
+                            fontSize = 10.sp,
+                            color = TextMuted,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
                     }
                 }
             }

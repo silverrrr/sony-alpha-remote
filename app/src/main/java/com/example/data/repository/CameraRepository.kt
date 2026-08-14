@@ -22,6 +22,8 @@ import com.example.data.models.FocusArea
 import com.example.data.models.FocusMode
 import com.example.data.models.GridType
 import com.example.data.models.LiveViewScene
+import com.example.data.models.MovieFormat
+import com.example.data.models.MovieQuality
 import com.example.data.models.PeakingColor
 import com.example.data.models.PictureProfile
 import com.example.usb.SonyUsbManager
@@ -124,8 +126,6 @@ class CameraRepository(
             var lastPropPoll = 0L
             var lastStoragePoll = 0L
             var lastDiagLog = 0L
-            var lvFailStreak = 0
-            var lvPausedUntil = 0L
             var propFailStreak = 0
             var stallPauseUntil = 0L
             var lastObjectPoll = 0L
@@ -181,43 +181,6 @@ class CameraRepository(
                             }
                         } catch (_: Exception) {
                         }
-                    }                    // ---- Live view ----
-                    // libgphoto2 reverse-engineering + captured Sony PC traffic: the
-                    // liveview frame is a virtual object 0xFFFFC002 polled with
-                    // GetObjectInfo (gate) then GetObject (fetch). Pacing is essential —
-                    // Sony bodies wedge (STALL the OUT endpoint) if the host polls the
-                    // frame faster than the body produces it or never drains the events
-                    // the camera keeps pushing to the IN pipe.
-                    if (LIVE_VIEW_ENABLED && System.currentTimeMillis() > lvPausedUntil) {
-                        try {
-                            val bmp = sonyUsbManager.withPtpLock { dev.grabLiveViewFrame() }
-                            if (bmp != null) {
-                                lvFailStreak = 0
-                                _liveViewStatus.value = "实时取景中"
-                                _liveViewFrame.value = bmp
-                            } else {
-                                // null = no new frame this tick (camera answered
-                                // AccessDenied / frame not ready) — this is NORMAL and
-                                // must NOT count toward a reconnect. The main loop just
-                                // retries next tick. Only real exceptions/STALLs trigger
-                                // the auto-reconnect below.
-                            }
-                        } catch (e: PtpStallException) {
-                            // Endpoint STALLed: recover immediately.
-                            Log.w(TAG, "live view STALL; auto-reconnecting USB")
-                            try { sonyUsbManager.forceReconnect() } catch (_: Exception) {}
-                            lvPausedUntil = System.currentTimeMillis() + 1200
-                        } catch (e: Exception) {
-                            lvFailStreak++
-                            if (lvFailStreak >= 3) {
-                                lvFailStreak = 0
-                                Log.w(TAG, "live view exception; auto-reconnecting USB")
-                                try { sonyUsbManager.forceReconnect() } catch (_: Exception) {}
-                                lvPausedUntil = System.currentTimeMillis() + 1200
-                            }
-                        }
-                    } else if (!LIVE_VIEW_ENABLED) {
-                        _liveViewStatus.value = "实时取景未启用"
                     }
 
                     // ---- Property / status refresh every 4s ----
@@ -254,7 +217,14 @@ class CameraRepository(
                                             focusMode = p.focusMode ?: s.focusMode,
                                             focusArea = p.focusArea ?: s.focusArea,
                                             driveMode = p.driveMode ?: s.driveMode,
-                                            exposureMode = p.exposureMode ?: s.exposureMode
+                                            exposureMode = p.exposureMode ?: s.exposureMode,
+                                            // Movie recording params (0xD219 / 0xD242).
+                                            movieFormat = p.movieFormat ?: s.movieFormat,
+                                            movieQuality = p.movieQuality ?: s.movieQuality,
+                                            // Focus status from 0xD213 (only override when the
+                                            // camera reports a real AF status).
+                                            isFocusLocked = if (p.afStatus != null) p.isFocused else s.isFocusLocked,
+                                            focusStatusText = p.afStatusText.ifEmpty { s.focusStatusText }
                                         )
                                     }
                                 }
@@ -303,6 +273,121 @@ class CameraRepository(
                     }
                 }
                 delay(80)
+            }
+        }
+
+        // Dedicated live-view coroutine: decoupled from the property/status loop so frame
+        // pacing is not throttled by the 80ms main-loop tick or the heavy 0x9209 poll.
+        // PTP access stays serialized through withPtpLock.
+        //
+        // Pacing is ADAPTIVE because Sony bodies STALL the OUT endpoint if the host polls
+        // faster than the camera produces frames. We start at a proven-safe pace and only
+        // accelerate while frames keep coming; any AccessDenied / exception / STALL backs
+        // us off toward the safe pace again. This avoids blindly racing into STALL
+        // territory while still reaching higher FPS when the camera sustains frames.
+        scope.launch {
+            var lvFailStreak = 0
+            var lvPausedUntil = 0L
+            var frameIntervalMs = LIVE_VIEW_SAFE_INTERVAL_MS // start safe
+            var consecutiveFrames = 0
+            var consecutiveEmpty = 0
+            while (true) {
+                val dev = sonyUsbManager.ptpDevice.value
+                val realMode = dev != null && !sonyUsbManager.isSimulatedMode.value
+                if (realMode && LIVE_VIEW_ENABLED && System.currentTimeMillis() > lvPausedUntil) {
+                    var gotFrame = false
+                    try {
+                        val bmp = sonyUsbManager.withPtpLock { dev.grabLiveViewFrame() }
+                        if (bmp != null) {
+                            gotFrame = true
+                            lvFailStreak = 0
+                            _liveViewStatus.value = "实时取景中"
+                            _liveViewFrame.value = bmp
+                            // Compute a real histogram from this frame (cheap: sampled).
+                            val hist = HistogramComputer.compute(bmp)
+                            if (hist != null) {
+                                _cameraState.update { it.copy(liveHistogram = hist) }
+                            }
+                        }
+                    } catch (e: PtpStallException) {
+                        Log.w(TAG, "live view STALL; auto-reconnecting USB")
+                        try { sonyUsbManager.forceReconnect() } catch (_: Exception) {}
+                        lvPausedUntil = System.currentTimeMillis() + 1200
+                        frameIntervalMs = LIVE_VIEW_SAFE_INTERVAL_MS
+                        consecutiveFrames = 0
+                    } catch (e: Exception) {
+                        lvFailStreak++
+                        if (lvFailStreak >= 3) {
+                            lvFailStreak = 0
+                            Log.w(TAG, "live view exception; auto-reconnecting USB")
+                            try { sonyUsbManager.forceReconnect() } catch (_: Exception) {}
+                            lvPausedUntil = System.currentTimeMillis() + 1200
+                            frameIntervalMs = LIVE_VIEW_SAFE_INTERVAL_MS
+                            consecutiveFrames = 0
+                        }
+                    }
+
+                    // Adaptive pacing:
+                    if (gotFrame) {
+                        consecutiveFrames++
+                        consecutiveEmpty = 0
+                        // After 3 frames in a row, speed up toward the fast floor.
+                        if (consecutiveFrames >= 3) {
+                            frameIntervalMs =
+                                (frameIntervalMs - LIVE_VIEW_SPEEDUP_STEP).coerceAtLeast(LIVE_VIEW_FAST_INTERVAL_MS)
+                        }
+                    } else {
+                        consecutiveFrames = 0
+                        consecutiveEmpty++
+                        // A few empty ticks mean we're polling faster than the camera
+                        // produces; back off toward the safe pace to avoid STALL.
+                        if (consecutiveEmpty >= 2) {
+                            frameIntervalMs =
+                                (frameIntervalMs + LIVE_VIEW_BACKOFF_STEP).coerceAtMost(LIVE_VIEW_SAFE_INTERVAL_MS)
+                        }
+                    }
+                    delay(frameIntervalMs)
+                } else {
+                    delay(120)
+                }
+            }
+        }
+
+        // Dedicated AF-status poll: reads just 0xD213 (AF status) every ~400ms so the
+        // "合焦" indicator updates quickly without the cost of the full 0x9209 blob poll.
+        scope.launch {
+            var lastAfPoll = 0L
+            while (true) {
+                val dev = sonyUsbManager.ptpDevice.value
+                val realMode = dev != null && !sonyUsbManager.isSimulatedMode.value
+                val nowAf = System.currentTimeMillis()
+                if (realMode && nowAf - lastAfPoll > 400) {
+                    lastAfPoll = nowAf
+                    try {
+                        val af = sonyUsbManager.withPtpLock { dev.getSonyPropertyLong(Ptp.PROP_SONY_FOCUS_FOUND) }
+                        if (af != null) {
+                            val focused = af == 0x02L || af == 0x06L
+                            val text = when (af) {
+                                0x01L -> "AF 未锁定"
+                                0x02L -> "合焦 ✅ (AF-S)"
+                                0x03L -> "未合焦 (低对比)"
+                                0x05L -> "跟踪中..."
+                                0x06L -> "合焦 ✅ (AF-C)"
+                                0x07L -> "未合焦 (低对比)"
+                                else -> ""
+                            }
+                            _cameraState.update {
+                                it.copy(
+                                    isFocusLocked = focused,
+                                    focusStatusText = text.ifEmpty { it.focusStatusText }
+                                )
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // transient read failure; retry next tick
+                    }
+                }
+                delay(120)
             }
         }
 
@@ -364,27 +449,59 @@ class CameraRepository(
     }
 
     fun updateIso(newIso: String) {
-        safeDeviceOp { dev ->
-            val raw = SonyValueCodecs.encodeIso(newIso)
-            if (raw >= 0) sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_ISO2, raw, 4) }
+        val current = _cameraState.value.iso
+        // Resolve display labels to OFFICIAL PTP2 raw values for step counting.
+        val target = SonyValueCodecs.isoRawForLabel(newIso)
+        val curRaw = SonyValueCodecs.isoRawForLabel(current)
+        // Protocol-2: ISO is stepped via ControlDevice(0xD21E, UP/DOWN), not direct-set.
+        if (target != null && curRaw != null) {
+            val steps = SonyValueCodecs.stepCount(SonyValueCodecs.P2_ISO_LIST, curRaw, target)
+            safeDeviceOp { dev ->
+                val n = kotlin.math.abs(steps)
+                for (i in 0 until n) {
+                    if (!sonyUsbManager.withPtpLock { dev.setSonyControlStep(Ptp.PROP_P2_ISO, steps > 0) }) break
+                }
+            }
         }
         _cameraState.update { it.copy(iso = newIso) }
         triggerVibration(15)
     }
 
     fun updateShutterSpeed(newSpeed: String) {
-        safeDeviceOp { dev ->
-            val raw = SonyValueCodecs.encodeShutterSpeed(newSpeed)
-            if (raw >= 0) sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_SHUTTER_SPEED2, raw, 4) }
+        val current = _cameraState.value.shutterSpeed
+        // Resolve display labels to OFFICIAL PTP2 raw values for step counting.
+        val target = SonyValueCodecs.shutterRawForLabel(newSpeed)
+        val curRaw = SonyValueCodecs.shutterRawForLabel(current)
+        // Protocol-2: shutter is stepped via ControlDevice(0xD20D, UP/DOWN).
+        if (target != null && curRaw != null) {
+            val steps = SonyValueCodecs.stepCount(SonyValueCodecs.P2_SHUTTER_LIST, curRaw, target)
+            safeDeviceOp { dev ->
+                val n = kotlin.math.abs(steps)
+                for (i in 0 until n) {
+                    if (!sonyUsbManager.withPtpLock { dev.setSonyControlStep(Ptp.PROP_P2_SHUTTER_SPEED, steps > 0) }) break
+                }
+            }
         }
         _cameraState.update { it.copy(shutterSpeed = newSpeed) }
         triggerVibration(15)
     }
 
     fun updateAperture(newAperture: String) {
-        safeDeviceOp { dev ->
-            val raw = SonyValueCodecs.encodeFNumber(newAperture)
-            if (raw >= 0) sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_QX_APERTURE, raw.toLong(), 4) }
+        val current = _cameraState.value.aperture
+        val target = SonyValueCodecs.encodeFNumber(newAperture)
+        val curRaw = SonyValueCodecs.encodeFNumber(current)
+        // Protocol-2: aperture is stepped via ControlDevice(0x5007, UP/DOWN).
+        if (target >= 0 && curRaw >= 0) {
+            // fNumber[] list is low->high (wide->narrow); UP = narrow (larger F).
+            val steps = SonyValueCodecs.stepCount(
+                SonyValueCodecs.P2_FNUMBER_LIST.map { it.toLong() }, curRaw.toLong(), target.toLong()
+            )
+            safeDeviceOp { dev ->
+                val n = kotlin.math.abs(steps)
+                for (i in 0 until n) {
+                    if (!sonyUsbManager.withPtpLock { dev.setSonyControlStep(Ptp.PROP_P2_FNUMBER, steps > 0) }) break
+                }
+            }
         }
         _cameraState.update { it.copy(aperture = newAperture) }
         triggerVibration(15)
@@ -393,7 +510,7 @@ class CameraRepository(
     fun updateExposureComp(newEv: String) {
         safeDeviceOp { dev ->
             val raw = SonyValueCodecs.encodeExposureComp(newEv)
-            if (raw >= 0) sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_EXPOSURE_COMPENSATION, raw.toLong(), 2) }
+            if (raw >= 0) sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_P2_EXPOSURE_COMPENSATION, raw.toLong(), 2) }
         }
         _cameraState.update { it.copy(exposureCompensation = newEv) }
         triggerVibration(15)
@@ -402,7 +519,7 @@ class CameraRepository(
     fun updateWhiteBalance(newWb: String) {
         safeDeviceOp { dev ->
             val raw = SonyValueCodecs.encodeWhiteBalance(newWb)
-            sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_QX_WHITE_BALANCE, raw.toLong(), 2) }
+            sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_P2_WHITE_BALANCE, raw.toLong(), 2) }
         }
         _cameraState.update { it.copy(whiteBalance = newWb) }
         triggerVibration(15)
@@ -411,7 +528,7 @@ class CameraRepository(
     fun updateFocusMode(mode: FocusMode) {
         safeDeviceOp { dev ->
             val raw = SonyValueCodecs.encodeFocusMode(mode)
-            sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_FOCUS_MODE_SETTING, raw.toLong(), 2) }
+            sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_P2_FOCUS_MODE, raw.toLong(), 2) }
         }
         _cameraState.update { it.copy(focusMode = mode) }
         triggerVibration(20)
@@ -419,8 +536,8 @@ class CameraRepository(
 
     fun updateFocusArea(area: FocusArea) {
         safeDeviceOp { dev ->
-            val raw = SonyValueCodecs.focusAreaOrder(area)
-            sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_SONY_FOCUS_AREA, raw.toLong(), 4) }
+            val raw = SonyValueCodecs.encodeFocusArea(area)
+            sonyUsbManager.withPtpLock { dev.setSonyProperty(Ptp.PROP_P2_FOCUS_AREA, raw.toLong(), 2) }
         }
         _cameraState.update { it.copy(focusArea = area) }
         triggerVibration(20)
@@ -428,11 +545,9 @@ class CameraRepository(
 
     fun updateDriveMode(mode: DriveMode) {
         safeDeviceOp { dev ->
-            val raw = SonyValueCodecs.encodeStillCaptureMode(mode)
-            // Try the Sony SDIO set channel (0x9205); the standard 0x101B path STALLs on
-            // this body. If the camera rejects it (physical drive dial), this only logs.
+            val raw = SonyValueCodecs.encodeDriveMode(mode)
             val ok = sonyUsbManager.withPtpLock {
-                dev.setSonyProperty(Ptp.PROP_STILL_CAPTURE_MODE, raw.toLong(), 2)
+                dev.setSonyProperty(Ptp.PROP_P2_DRIVE_MODE, raw.toLong(), 2)
             }
             Log.i(TAG, "set drive mode ${mode.name} -> 0x${raw.toString(16)} ok=$ok")
         }
@@ -441,8 +556,43 @@ class CameraRepository(
     }
 
     fun updatePictureProfile(profile: PictureProfile) {
-        // PictureProfile (0xD23F) is a vendor property with body-specific codes; no-op here.
+        // Send the appearance property to the camera via SDIOSetExtDevicePropValue (0x9205).
+        // propertyCode + value come from the official Sony PTP2/PTP3 appearance tables:
+        //   Picture Effects (0xD21B), Picture Profile (0xD23F), Creative Style (0xD240).
+        safeDeviceOp { dev ->
+            val ok = sonyUsbManager.withPtpLock {
+                dev.setSonyProperty(profile.propertyCode, profile.value.toLong(), 1)
+            }
+            Log.i(TAG, "set appearance ${profile.name} -> prop=0x${profile.propertyCode.toString(16)} " +
+                "val=0x${profile.value.toString(16)} ok=$ok")
+        }
         _cameraState.update { it.copy(pictureProfile = profile) }
+        triggerVibration(20)
+    }
+
+    /** Set the movie file format (0xD219: AVCHD / XAVC S 4K / XAVC S HD) via SDIOSetExtDevicePropValue. */
+    fun updateMovieFormat(format: MovieFormat) {
+        safeDeviceOp { dev ->
+            val ok = sonyUsbManager.withPtpLock {
+                dev.setSonyProperty(format.propertyCode, format.value.toLong(), 1)
+            }
+            Log.i(TAG, "set movieFormat ${format.displayName} -> prop=0x${format.propertyCode.toString(16)} " +
+                "val=0x${format.value.toString(16)} ok=$ok")
+        }
+        _cameraState.update { it.copy(movieFormat = format) }
+        triggerVibration(20)
+    }
+
+    /** Set the movie recording quality (0xD242) via SDIOSetExtDevicePropValue. */
+    fun updateMovieQuality(quality: MovieQuality) {
+        safeDeviceOp { dev ->
+            val ok = sonyUsbManager.withPtpLock {
+                dev.setSonyProperty(quality.propertyCode, quality.value.toLong(), 1)
+            }
+            Log.i(TAG, "set movieQuality ${quality.displayName} -> prop=0x${quality.propertyCode.toString(16)} " +
+                "val=0x${quality.value.toString(16)} ok=$ok")
+        }
+        _cameraState.update { it.copy(movieQuality = quality) }
         triggerVibration(20)
     }
 
@@ -745,10 +895,10 @@ class CameraRepository(
 
         val dev = sonyUsbManager.ptpDevice.value
         if (dev != null && !sonyUsbManager.isSimulatedMode.value) {
-            // Real device: send the MovieRec button control to the camera.
+            // Real device: press the MovieRec button (DOWN) to start, release (UP) to stop.
             safeDeviceOp { d ->
                 try {
-                    sonyUsbManager.withPtpLock { d.toggleMovieRecording() }
+                    sonyUsbManager.withPtpLock { d.toggleMovieRecording(nextState) }
                 } catch (e: Exception) {
                     Log.w(TAG, "movie rec control failed: ${e.message}")
                 }
@@ -822,7 +972,7 @@ class CameraRepository(
                 focusMode = try { FocusMode.valueOf(preset.focusMode) } catch (_: Exception) { FocusMode.AF_C },
                 focusArea = try { FocusArea.valueOf(preset.focusArea) } catch (_: Exception) { FocusArea.TRACKING_SPOT_M },
                 driveMode = try { DriveMode.valueOf(preset.driveMode) } catch (_: Exception) { DriveMode.SINGLE },
-                pictureProfile = try { PictureProfile.valueOf(preset.pictureProfile) } catch (_: Exception) { PictureProfile.CREATIVE_LOOK_ST }
+                pictureProfile = try { PictureProfile.valueOf(preset.pictureProfile) } catch (_: Exception) { PictureProfile.STYLE_STANDARD }
             )
         }
         triggerVibration(40)
@@ -940,5 +1090,15 @@ class CameraRepository(
          * validate continuous frames.
          */
         private const val LIVE_VIEW_ENABLED = true
+
+        /** Proven-safe live-view poll interval (ms). Faster polling can STALL Sony bodies. */
+        private const val LIVE_VIEW_SAFE_INTERVAL_MS = 75L
+
+        /** Fastest we ever poll once the camera sustains frames (ms). */
+        private const val LIVE_VIEW_FAST_INTERVAL_MS = 40L
+
+        /** How much we step the interval on each accelerate / backoff tick (ms). */
+        private const val LIVE_VIEW_SPEEDUP_STEP = 5L
+        private const val LIVE_VIEW_BACKOFF_STEP = 10L
     }
 }

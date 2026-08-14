@@ -43,6 +43,8 @@ import com.example.data.models.CameraState
 import com.example.data.models.DriveMode
 import com.example.data.models.FocusArea
 import com.example.data.models.FocusMode
+import com.example.data.models.MovieFormat
+import com.example.data.models.MovieQuality
 import com.example.data.models.PictureProfile
 import com.example.ui.theme.CameraBorderDark
 import com.example.ui.theme.CameraSurfaceDark
@@ -53,7 +55,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 enum class ActiveParameter {
-    NONE, ISO, SHUTTER, APERTURE, EV, WB, FOCUS_MODE, FOCUS_AREA, DRIVE_MODE, PICTURE_PROFILE
+    NONE, ISO, SHUTTER, APERTURE, EV, WB, FOCUS_MODE, FOCUS_AREA, DRIVE_MODE, PICTURE_PROFILE, MOVIE_FORMAT, MOVIE_QUALITY
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -69,6 +71,8 @@ fun ParameterControlPanel(
     onUpdateFocusArea: (FocusArea) -> Unit,
     onUpdateDriveMode: (DriveMode) -> Unit,
     onUpdatePictureProfile: (PictureProfile) -> Unit,
+    onUpdateMovieFormat: (MovieFormat) -> Unit = {},
+    onUpdateMovieQuality: (MovieQuality) -> Unit = {},
     modifier: Modifier = Modifier,
     /** When true (landscape overlay style) the panel uses a translucent background so the
      *  live-view behind it shows through. */
@@ -168,6 +172,22 @@ fun ParameterControlPanel(
                     onClick = { activeParam = if (activeParam == ActiveParameter.PICTURE_PROFILE) ActiveParameter.NONE else ActiveParameter.PICTURE_PROFILE }
                 )
             }
+            item {
+                ParamBadge(
+                    label = "视频格式",
+                    value = state.movieFormat.displayName,
+                    isSelected = activeParam == ActiveParameter.MOVIE_FORMAT,
+                    onClick = { activeParam = if (activeParam == ActiveParameter.MOVIE_FORMAT) ActiveParameter.NONE else ActiveParameter.MOVIE_FORMAT }
+                )
+            }
+            item {
+                ParamBadge(
+                    label = "视频画质",
+                    value = state.movieQuality.displayName,
+                    isSelected = activeParam == ActiveParameter.MOVIE_QUALITY,
+                    onClick = { activeParam = if (activeParam == ActiveParameter.MOVIE_QUALITY) ActiveParameter.NONE else ActiveParameter.MOVIE_QUALITY }
+                )
+            }
         }
 
         // Inline Expandable Value Picker
@@ -195,6 +215,8 @@ fun ParameterControlPanel(
                             ActiveParameter.FOCUS_AREA -> "对焦区域 (Focus Area)"
                             ActiveParameter.DRIVE_MODE -> "驱动/连拍模式 (Drive Mode)"
                             ActiveParameter.PICTURE_PROFILE -> "色彩外观 / 图片配置文件 (PP)"
+                            ActiveParameter.MOVIE_FORMAT -> "视频录制格式 (Movie Format)"
+                            ActiveParameter.MOVIE_QUALITY -> "视频录制画质 (Movie Quality)"
                             ActiveParameter.NONE -> ""
                         },
                         color = SonyOrange,
@@ -277,6 +299,20 @@ fun ParameterControlPanel(
                             items(PictureProfile.entries.toTypedArray()) { item ->
                                 OptionPill(text = item.displayName, isSelected = state.pictureProfile == item) {
                                     onUpdatePictureProfile(item)
+                                }
+                            }
+                        }
+                        ActiveParameter.MOVIE_FORMAT -> {
+                            items(MovieFormat.entries.toTypedArray()) { item ->
+                                OptionPill(text = item.displayName, isSelected = state.movieFormat == item) {
+                                    onUpdateMovieFormat(item)
+                                }
+                            }
+                        }
+                        ActiveParameter.MOVIE_QUALITY -> {
+                            items(MovieQuality.entries.toTypedArray()) { item ->
+                                OptionPill(text = item.displayName, isSelected = state.movieQuality == item) {
+                                    onUpdateMovieQuality(item)
                                 }
                             }
                         }

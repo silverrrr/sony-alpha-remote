@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 val galleryMedia by viewModel.galleryMedia.collectAsState()
                 val liveViewFrame by viewModel.liveViewFrame.collectAsState()
                 val liveViewStatus by viewModel.liveViewStatus.collectAsState()
-
+                val hasPtpSession = viewModel.sonyUsbManager.ptpDevice.collectAsState().value != null
                 // In landscape the remote-control view is a full-bleed live view with
                 // translucent HUD panels, so the top/bottom app bars become translucent too.
                 val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
                                 snackbarHostState.showSnackbar(msg)
                             }
                             is CameraEvent.FocusLocked -> {
-                                snackbarHostState.showSnackbar("🎯 对焦点已锁定 (${(event.x * 100).toInt()}%, ${(event.y * 100).toInt()}%)")
+                                // 对焦点锁定仅通过取景器中的绿色合焦指示反馈，不再弹出 Snackbar。
                             }
                             is CameraEvent.MessageToast -> {
                                 snackbarHostState.showSnackbar(event.message)
@@ -300,6 +300,8 @@ class MainActivity : ComponentActivity() {
                                 onUpdateFocusArea = viewModel::updateFocusArea,
                                 onUpdateDriveMode = viewModel::updateDriveMode,
                                 onUpdatePictureProfile = viewModel::updatePictureProfile,
+                                onUpdateMovieFormat = viewModel::updateMovieFormat,
+                                onUpdateMovieQuality = viewModel::updateMovieQuality,
                                 onTouchFocus = viewModel::setTouchFocusPoint,
                                 onManualFocusNudge = viewModel::setManualFocusNudge,
                                 onTriggerShutter = viewModel::triggerShutterRelease,
@@ -319,7 +321,10 @@ class MainActivity : ComponentActivity() {
                             1 -> CameraConnectScreen(
                                 state = state,
                                 onRescanUsb = viewModel::scanUsbDevices,
-                                onSelectSimulatedModel = viewModel::selectSimulatedModel
+                                onSelectSimulatedModel = viewModel::selectSimulatedModel,
+                                onDisconnectPtp = viewModel::disconnectPtp,
+                                onReconnectPtp = viewModel::reconnectPtp,
+                                hasPtpSession = hasPtpSession
                             )
 
                             2 -> PresetsAndToolsScreen(

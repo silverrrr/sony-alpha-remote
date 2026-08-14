@@ -119,6 +119,18 @@ class PtpDevice(private val session: PtpSession) {
         return result.isOk
     }
 
+    /**
+     * Send a protocol-2 STEP control command: SDIOControlDevice(property, UP=1 / DOWN=2).
+     * Used for ISO / aperture / shutter which protocol-2 bodies control by stepping rather
+     * than direct value set (mirrors Sony Camera Control PTP2 example).
+     */
+    fun setSonyControlStep(propertyCode: Int, up: Boolean): Boolean {
+        if (!session.isSony) return false
+        val dir = if (up) Ptp.CTRL_STEP_UP else Ptp.CTRL_STEP_DOWN
+        val payload = ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(dir.toShort()).array()
+        return setSonyControlRaw(propertyCode, payload)
+    }
+
     /** Read a Sony property value as raw bytes via SDIO_GetDevicePropertyValue (0x9204). */
     fun getSonyProperty(propertyCode: Int): ByteArray? {
         if (!session.isSony) return null
@@ -269,35 +281,29 @@ class PtpDevice(private val session: PtpSession) {
             try { session.pollEvents() } catch (_: Exception) {}
 
             var blob: ByteArray? = null
-            var tries = 0
-            while (tries < 3) {
-                val result = try {
-                    session.rawTransaction(
-                        Ptp.OP_GET_OBJECT,
-                        intArrayOf(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE),
-                        expectData = true
-                    )
-                } catch (e: PtpStallException) {
-                    // Endpoint STALLed — rethrow so the caller can trigger reconnect.
-                    throw e
-                } catch (e: PtpException) {
-                    // Timeout / unresponsive: give up this tick; the caller's loop
-                    // retries shortly. Not a hard failure by itself.
-                    Log.w(TAG, "liveview GetObject error: ${e.message}")
-                    return null
-                }
-                if (result.isOk) {
-                    blob = result.data
-                    break
-                }
-                if (result.code != Ptp.RESPONSE_ACCESS_DENIED) {
-                    Log.v(TAG, "liveview GetObject -> 0x${result.code.toString(16)} (${Ptp.responseName(result.code)})")
-                    return null
-                }
-                // AccessDenied = frame not ready yet. Retry briefly with a short sleep;
-                // the main loop paces at ~30ms anyway so a failed tick just returns null.
-                Thread.sleep(15)
-                tries++
+            // Single GetObject attempt per call. The dedicated live-view coroutine retries
+            // every ~30ms, so an AccessDenied ("frame not ready") simply returns null now
+            // instead of burning 45ms on inner retries (which capped the frame rate).
+            val result = try {
+                session.rawTransaction(
+                    Ptp.OP_GET_OBJECT,
+                    intArrayOf(Ptp.SONY_LIVEVIEW_OBJECT_HANDLE),
+                    expectData = true
+                )
+            } catch (e: PtpStallException) {
+                // Endpoint STALLed — rethrow so the caller can trigger reconnect.
+                throw e
+            } catch (e: PtpException) {
+                // Timeout / unresponsive: give up this tick; the caller's loop
+                // retries shortly. Not a hard failure by itself.
+                Log.w(TAG, "liveview GetObject error: ${e.message}")
+                return null
+            }
+            if (result.isOk) {
+                blob = result.data
+            } else if (result.code != Ptp.RESPONSE_ACCESS_DENIED) {
+                Log.v(TAG, "liveview GetObject -> 0x${result.code.toString(16)} (${Ptp.responseName(result.code)})")
+                return null
             }
             if (blob == null || blob.size < 4) return null
 
@@ -341,8 +347,16 @@ class PtpDevice(private val session: PtpSession) {
     private fun decodeJpeg(bytes: ByteArray): android.graphics.Bitmap? {
         if (bytes.size < 4) return null
         return try {
+            // Downsample to ~960px longest side: liveview JPEGs are bigger than the phone
+            // screen needs, and decoding at full size costs CPU per frame which caps FPS.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / (sample * 2) >= 960) sample *= 2
+
             val opts = android.graphics.BitmapFactory.Options().apply {
-                inSampleSize = 1
+                inSampleSize = sample
                 inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
             }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -472,10 +486,14 @@ class PtpDevice(private val session: PtpSession) {
         return true
     }
 
-    /** Toggle video recording via MovieRecButtonHold control. */
-    fun toggleMovieRecording(): Boolean {
+    /**
+     * Start or stop movie recording via the MovieRec button control (0xD2C8).
+     * Mirrors the official PTP2 example: DOWN (0x0002) presses the button to start,
+     * UP (0x0001) releases it to stop.
+     */
+    fun toggleMovieRecording(start: Boolean): Boolean {
         if (!session.isSony) return false
-        return setSonyControl(Ptp.PROP_SONY_MOVIE_REC_BUTTON_HOLD, 2, 2)
+        return setSonyControl(Ptp.PROP_SONY_MOVIE_REC_BUTTON_HOLD, if (start) 2 else 1, 2)
     }
 
     /**

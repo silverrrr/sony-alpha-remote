@@ -60,6 +60,8 @@ import com.example.data.models.FocusArea
 import com.example.data.models.FocusMode
 import com.example.data.models.GridType
 import com.example.data.models.LiveViewScene
+import com.example.data.models.MovieFormat
+import com.example.data.models.MovieQuality
 import com.example.data.models.PeakingColor
 import com.example.data.models.PictureProfile
 import com.example.ui.theme.CameraBorderDark
@@ -82,6 +84,8 @@ fun RemoteControlScreen(
     onUpdateFocusArea: (FocusArea) -> Unit,
     onUpdateDriveMode: (DriveMode) -> Unit,
     onUpdatePictureProfile: (PictureProfile) -> Unit,
+    onUpdateMovieFormat: (MovieFormat) -> Unit = {},
+    onUpdateMovieQuality: (MovieQuality) -> Unit = {},
     onTouchFocus: (Float, Float) -> Unit,
     onManualFocusNudge: (Float) -> Unit,
     onTriggerShutter: () -> Unit,
@@ -273,6 +277,8 @@ fun RemoteControlScreen(
                         onUpdateFocusArea = onUpdateFocusArea,
                         onUpdateDriveMode = onUpdateDriveMode,
                         onUpdatePictureProfile = onUpdatePictureProfile,
+                        onUpdateMovieFormat = onUpdateMovieFormat,
+                        onUpdateMovieQuality = onUpdateMovieQuality,
                         modifier = Modifier.weight(1f, fill = false),
                         translucent = true
                     )
@@ -435,7 +441,9 @@ fun RemoteControlScreen(
                     onUpdateFocusMode = onUpdateFocusMode,
                     onUpdateFocusArea = onUpdateFocusArea,
                     onUpdateDriveMode = onUpdateDriveMode,
-                    onUpdatePictureProfile = onUpdatePictureProfile
+                    onUpdatePictureProfile = onUpdatePictureProfile,
+                    onUpdateMovieFormat = onUpdateMovieFormat,
+                    onUpdateMovieQuality = onUpdateMovieQuality
                 )
 
                 // Bottom Shutter Release & Focus Bar

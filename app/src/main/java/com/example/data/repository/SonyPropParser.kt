@@ -33,8 +33,28 @@ object SonyPropParser {
         val focusMode: com.example.data.models.FocusMode? = null,
         val focusArea: com.example.data.models.FocusArea? = null,
         val driveMode: com.example.data.models.DriveMode? = null,
-        val exposureMode: String? = null
-    )
+        val exposureMode: String? = null,
+        /** Raw 0xD213 AF status code (see [afStatusText]). */
+        val afStatus: Int? = null,
+        /** Movie file format from 0xD219 (null when the camera doesn't report it). */
+        val movieFormat: com.example.data.models.MovieFormat? = null,
+        /** Movie recording quality from 0xD242 (null when the camera doesn't report it). */
+        val movieQuality: com.example.data.models.MovieQuality? = null
+    ) {
+        /** True when the camera reports it is in focus (AF-S focused 0x02 or AF-C focused 0x06). */
+        val isFocused: Boolean get() = afStatus == 0x02 || afStatus == 0x06
+
+        /** Human readable AF status from the official PTP2 AFstatus[] table. */
+        val afStatusText: String get() = when (afStatus) {
+            0x01 -> "AF 未锁定"
+            0x02 -> "合焦 ✅ (AF-S)"
+            0x03 -> "未合焦 (低对比)"
+            0x05 -> "跟踪中..."
+            0x06 -> "合焦 ✅ (AF-C)"
+            0x07 -> "未合焦 (低对比)"
+            else -> ""
+        }
+    }
 
     private class Prop(val type: Int, val value: ByteArray)
 
@@ -80,6 +100,33 @@ object SonyPropParser {
         val focusArea = props[0xD22C]?.let { decodeFocusArea(it) }
         val driveMode = props[0x5013]?.let { decodeDriveMode(it) }
         val exposureMode = props[0x500E]?.let { decodeExposureMode(it) }
+        // 0xD213 AF status: 0x02=AF-S focused, 0x06=AF-C focused (official PTP2 AFstatus[]).
+        val afStatus = props[0xD213]?.let { p ->
+            when (p.type) {
+                1, 2 -> leU8(p.value).toInt()
+                3, 4 -> leU16(p.value)
+                else -> null
+            }
+        }
+        // Movie recording params: 0xD219 MovieFormat / 0xD242 MovieQuality.
+        val movieFormat = props[0xD219]?.let { p ->
+            val raw = when (p.type) {
+                1, 2 -> leU8(p.value).toLong()
+                3, 4 -> leU16(p.value).toLong()
+                5, 6 -> leU32(p.value)
+                else -> null
+            } ?: return@let null
+            com.example.usb.ptp.SonyValueCodecs.decodeMovieFormat(raw)
+        }
+        val movieQuality = props[0xD242]?.let { p ->
+            val raw = when (p.type) {
+                1, 2 -> leU8(p.value).toLong()
+                3, 4 -> leU16(p.value).toLong()
+                5, 6 -> leU32(p.value)
+                else -> null
+            } ?: return@let null
+            com.example.usb.ptp.SonyValueCodecs.decodeMovieQuality(raw)
+        }
 
         // Debug: raw focus/drive values for calibration
         val fRaw = props[0xD007] ?: props[0x5009]
@@ -89,9 +136,10 @@ object SonyPropParser {
                 "focusMode=$focusMode focusArea=$focusArea driveMode=$driveMode")
         }
 
-        val result = ParsedProps(iso, shutter, aperture, ev, wb, battery, focusMode, focusArea, driveMode, exposureMode)
+        val result = ParsedProps(iso, shutter, aperture, ev, wb, battery, focusMode, focusArea, driveMode, exposureMode, afStatus, movieFormat, movieQuality)
         Log.d(TAG, "decoded: iso=$iso shutter=$shutter ap=$aperture ev=$ev wb=$wb batt=$battery " +
-            "fm=$focusMode fa=$focusArea dm=$driveMode mode=$exposureMode")
+            "fm=$focusMode fa=$focusArea dm=$driveMode mode=$exposureMode afStatus=$afStatus " +
+            "movieFormat=$movieFormat movieQuality=$movieQuality")
         return result
     }
 
@@ -276,7 +324,7 @@ object SonyPropParser {
             0x8012 -> com.example.data.models.DriveMode.CONT_LOW
             0x8005 -> com.example.data.models.DriveMode.SELF_TIMER_2S
             0x8004 -> com.example.data.models.DriveMode.SELF_TIMER_10S
-            0x8537 -> com.example.data.models.DriveMode.BRACKETING
+            0x8537 -> com.example.data.models.DriveMode.CONT_BRACKET_03_5
             else -> null
         }
     }

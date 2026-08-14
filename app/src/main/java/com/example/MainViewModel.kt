@@ -13,15 +13,19 @@ import com.example.data.models.FocusArea
 import com.example.data.models.FocusMode
 import com.example.data.models.GridType
 import com.example.data.models.LiveViewScene
+import com.example.data.models.MovieFormat
+import com.example.data.models.MovieQuality
 import com.example.data.models.PeakingColor
 import com.example.data.models.PictureProfile
 import com.example.data.models.SonyCameraModel
 import com.example.data.repository.CameraEvent
 import com.example.data.repository.CameraRepository
 import com.example.usb.SonyUsbManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -60,6 +64,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sonyUsbManager.scanForSonyDevices()
     }
 
+    /** Gracefully tear down the PTP session / USB connection (falls back to simulator). */
+    fun disconnectPtp() {
+        sonyUsbManager.disconnectUsb()
+    }
+
+    /** Re-open the last connected PTP device. forceReconnect() is blocking, so run it off the main thread. */
+    fun reconnectPtp() {
+        viewModelScope.launch(Dispatchers.IO) {
+            sonyUsbManager.forceReconnect()
+        }
+    }
+
     fun selectSimulatedModel(model: SonyCameraModel) {
         sonyUsbManager.selectModelSimulated(model)
     }
@@ -73,6 +89,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateFocusArea(area: FocusArea) = cameraRepository.updateFocusArea(area)
     fun updateDriveMode(mode: DriveMode) = cameraRepository.updateDriveMode(mode)
     fun updatePictureProfile(profile: PictureProfile) = cameraRepository.updatePictureProfile(profile)
+    fun updateMovieFormat(format: MovieFormat) = cameraRepository.updateMovieFormat(format)
+    fun updateMovieQuality(quality: MovieQuality) = cameraRepository.updateMovieQuality(quality)
 
     fun setTouchFocusPoint(x: Float, y: Float) = cameraRepository.setTouchFocusPoint(x, y)
     fun setManualFocusNudge(delta: Float) = cameraRepository.setManualFocusNudge(delta)

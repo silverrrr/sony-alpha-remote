@@ -56,6 +56,12 @@ object Ptp {
     const val OP_SONY_SDIO_CONTROL_DEVICE = 0x9207            // set control/toggle properties + capture
     const val OP_SONY_SDIO_GET_ALL_EXT_DEVICE_PROP_INFO = 0x9209 // bulk prop-desc fetch
 
+    // SDIOControlDevice step direction params (protocol-2 style UP/DOWN stepping).
+    // Per Sony Camera Control PTP2 example: ISO/aperture/shutter are stepped with
+    // ControlDevice(code, 0x01=UP / 0x02=DOWN) — NOT direct-set values.
+    const val CTRL_STEP_UP = 0x0001
+    const val CTRL_STEP_DOWN = 0x0002
+
     // Sony protocol versions (from libgphoto2 ptp.c)
     const val SONY_PROTOCOL_2_00 = 0x0C8
     const val SONY_PROTOCOL_3_00 = 0x12C
@@ -148,6 +154,42 @@ object Ptp {
     const val PROP_SONY_QX_DRIVE_MODE = 0xD6B0
     const val PROP_SONY_QX_ISO = 0xD6F2
     const val PROP_SONY_QX_SHUTTER_SPEED = 0xD6EA
+
+    // ======================================================================
+    // Protocol-2 (PTP2) authoritative codes — from Sony "Camera Control PTP 2
+    // Reference" example (example-v2-windows/PTPDef.h + DevicePropItemList.h).
+    // These are what an ILCE-7RM3 / protocol-2 Alpha body actually understands.
+    // ======================================================================
+
+    // Exposure-related (PTP2). ISO/aperture/shutter are STEP-controlled via
+    // SDIOControlDevice(code, UP=1/DOWN=2), not direct-set.
+    const val PROP_P2_FNUMBER = 0x5007            // step control (UP/DOWN)
+    const val PROP_P2_EXPOSURE_COMPENSATION = 0x5010 // direct-set (int16, value*1000)
+    const val PROP_P2_SHUTTER_SPEED = 0xD20D      // step control (UP/DOWN)
+    const val PROP_P2_ISO = 0xD21E                // step control (UP/DOWN)
+    const val PROP_P2_DRIVE_MODE = 0x5013         // StillCaptureMode, direct-set
+    const val PROP_P2_WHITE_BALANCE = 0x5005      // direct-set (PTP2 WB values)
+    const val PROP_P2_FOCUS_MODE = 0x500A         // direct-set (PTP2 focus values)
+    const val PROP_P2_FOCUS_AREA = 0xD22C         // direct-set (PTP2 focus-area values)
+    const val PROP_P2_COLOR_TEMP = 0xD20F
+    const val PROP_P2_ASPECT_RATIO = 0xD211
+    const val PROP_P2_IMAGE_SIZE = 0xD203
+    const val PROP_P2_LIVEVIEW_MODE = 0xD26A
+
+    // PTP2 capture / focus control codes (already correct above; alias for clarity).
+    const val PROP_P2_S1_BUTTON = 0xD2C1
+    const val PROP_P2_S2_BUTTON = 0xD2C2
+    const val PROP_P2_MOVIE_REC = 0xD2C8
+    const val PROP_P2_AE_LOCK = 0xD2C3
+    const val PROP_P2_AF_LOCK = 0xD2C9
+    const val PROP_P2_FOCUS_MODE_TOGGLE = 0xD2D2
+    const val PROP_P2_NEAR_FAR = 0xD2D1
+    const val PROP_P2_AF_AREA_POSITION = 0xD2DC
+
+    // PTP2/PTP3 appearance properties (via SDIOSetExtDevicePropValue, UINT8 value).
+    const val PROP_P2_PICTURE_EFFECTS = 0xD21B
+    const val PROP_P3_PICTURE_PROFILE = 0xD23F
+    const val PROP_P3_CREATIVE_STYLE = 0xD240
 
     // ---- Sony event codes ----
     const val EVENT_SONY_OBJECT_ADDED = 0xC201

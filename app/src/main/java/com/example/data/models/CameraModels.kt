@@ -24,10 +24,11 @@ data class CameraState(
     val focusMode: FocusMode = FocusMode.AF_C,
     val focusArea: FocusArea = FocusArea.TRACKING_SPOT_M,
     val driveMode: DriveMode = DriveMode.SINGLE,
-    val pictureProfile: PictureProfile = PictureProfile.CREATIVE_LOOK_ST,
+    val pictureProfile: PictureProfile = PictureProfile.STYLE_STANDARD,
     
     // Focus status
     val isFocusLocked: Boolean = false,
+    val focusStatusText: String = "",
     val focusPointX: Float = 0.5f, // 0.0 to 1.0 normalized
     val focusPointY: Float = 0.5f,
     val manualFocusDistance: Float = 2.5f, // meters
@@ -40,6 +41,9 @@ data class CameraState(
     val temperatureStatus: TemperatureStatus = TemperatureStatus.NORMAL,
     val isRecordingVideo: Boolean = false,
     val videoRecordingSeconds: Int = 0,
+    // Video recording parameters (PTP2 0xD219 MovieFormat / 0xD242 MovieQuality)
+    val movieFormat: MovieFormat = MovieFormat.XAVC_S_4K,
+    val movieQuality: MovieQuality = MovieQuality.P_24P_50M,
     
     // Live View overlays
     val showGrid: GridType = GridType.RULE_OF_THIRDS,
@@ -53,7 +57,10 @@ data class CameraState(
 
     // Real camera live view frame (null in simulation, or while no frame is ready)
     val liveViewFrame: Bitmap? = null,
-    val liveViewStatus: String = ""
+    val liveViewStatus: String = "",
+
+    // Real per-frame histogram computed from the live view frame (null in simulation).
+    val liveHistogram: HistogramData? = null
 )
 
 enum class ConnectionType(val displayName: String) {
@@ -104,7 +111,13 @@ enum class FocusArea(val displayName: String) {
     SPOT_S("自由点 S (Spot S)"),
     SPOT_M("自由点 M (Spot M)"),
     SPOT_L("自由点 L (Spot L)"),
-    TRACKING_SPOT_M("跟踪: 自由点 M (Tracking Spot M)")
+    EXPAND_SPOT("扩展自由点 (Expand Flexible Spot)"),
+    TRACKING_WIDE("跟踪: 广域 (Lock-On AF Wide)"),
+    TRACKING_ZONE("跟踪: 区 (Lock-On AF Zone)"),
+    TRACKING_CENTER("跟踪: 中间 (Lock-On AF Center)"),
+    TRACKING_SPOT_S("跟踪: 自由点 S (Lock-On AF Spot S)"),
+    TRACKING_SPOT_M("跟踪: 自由点 M (Lock-On AF Spot M)"),
+    TRACKING_SPOT_L("跟踪: 自由点 L (Lock-On AF Spot L)")
 }
 
 enum class DriveMode(val displayName: String) {
@@ -114,20 +127,146 @@ enum class DriveMode(val displayName: String) {
     CONT_MID("连拍: Mid (6fps)"),
     CONT_LOW("连拍: Lo (3fps)"),
     SELF_TIMER_2S("自拍定时: 2s"),
+    SELF_TIMER_5S("自拍定时: 5s"),
     SELF_TIMER_10S("自拍定时: 10s"),
-    BRACKETING("曝光包围 (Bracketing)")
+    TIMELAPSE("延时拍摄 (Timelapse)"),
+    // ---- Continuous Bracketing (0.3~3.0 EV, 2/3/5/7/9 images) ----
+    CONT_BRACKET_03_2P("连拍包围 0.3EV 2张 +"),
+    CONT_BRACKET_03_2M("连拍包围 0.3EV 2张 -"),
+    CONT_BRACKET_03_3("连拍包围 0.3EV 3张"),
+    CONT_BRACKET_03_5("连拍包围 0.3EV 5张"),
+    CONT_BRACKET_03_7("连拍包围 0.3EV 7张"),
+    CONT_BRACKET_03_9("连拍包围 0.3EV 9张"),
+    CONT_BRACKET_05_2P("连拍包围 0.5EV 2张 +"),
+    CONT_BRACKET_05_2M("连拍包围 0.5EV 2张 -"),
+    CONT_BRACKET_05_3("连拍包围 0.5EV 3张"),
+    CONT_BRACKET_05_5("连拍包围 0.5EV 5张"),
+    CONT_BRACKET_05_7("连拍包围 0.5EV 7张"),
+    CONT_BRACKET_05_9("连拍包围 0.5EV 9张"),
+    CONT_BRACKET_07_2P("连拍包围 0.7EV 2张 +"),
+    CONT_BRACKET_07_2M("连拍包围 0.7EV 2张 -"),
+    CONT_BRACKET_07_3("连拍包围 0.7EV 3张"),
+    CONT_BRACKET_07_5("连拍包围 0.7EV 5张"),
+    CONT_BRACKET_07_7("连拍包围 0.7EV 7张"),
+    CONT_BRACKET_07_9("连拍包围 0.7EV 9张"),
+    CONT_BRACKET_10_2P("连拍包围 1.0EV 2张 +"),
+    CONT_BRACKET_10_2M("连拍包围 1.0EV 2张 -"),
+    CONT_BRACKET_10_3("连拍包围 1.0EV 3张"),
+    CONT_BRACKET_10_5("连拍包围 1.0EV 5张"),
+    CONT_BRACKET_10_7("连拍包围 1.0EV 7张"),
+    CONT_BRACKET_10_9("连拍包围 1.0EV 9张"),
+    CONT_BRACKET_20_2P("连拍包围 2.0EV 2张 +"),
+    CONT_BRACKET_20_2M("连拍包围 2.0EV 2张 -"),
+    CONT_BRACKET_20_3("连拍包围 2.0EV 3张"),
+    CONT_BRACKET_20_5("连拍包围 2.0EV 5张"),
+    CONT_BRACKET_30_2P("连拍包围 3.0EV 2张 +"),
+    CONT_BRACKET_30_2M("连拍包围 3.0EV 2张 -"),
+    CONT_BRACKET_30_3("连拍包围 3.0EV 3张"),
+    CONT_BRACKET_30_5("连拍包围 3.0EV 5张"),
+    // ---- Single Bracketing ----
+    SINGLE_BRACKET_03_3("单张包围 0.3EV 3张"),
+    SINGLE_BRACKET_03_5("单张包围 0.3EV 5张"),
+    SINGLE_BRACKET_05_3("单张包围 0.5EV 3张"),
+    SINGLE_BRACKET_05_5("单张包围 0.5EV 5张"),
+    SINGLE_BRACKET_07_3("单张包围 0.7EV 3张"),
+    SINGLE_BRACKET_07_5("单张包围 0.7EV 5张"),
+    SINGLE_BRACKET_10_3("单张包围 1.0EV 3张"),
+    SINGLE_BRACKET_10_5("单张包围 1.0EV 5张"),
+    SINGLE_BRACKET_20_3("单张包围 2.0EV 3张"),
+    SINGLE_BRACKET_20_5("单张包围 2.0EV 5张"),
+    // ---- WB / DRO Bracket ----
+    WB_BRACKET_LO("白平衡包围: 低"),
+    WB_BRACKET_HI("白平衡包围: 高"),
+    DRO_BRACKET_LO("DRO 包围: 低"),
+    DRO_BRACKET_HI("DRO 包围: 高")
 }
 
-enum class PictureProfile(val displayName: String, val category: String) {
-    CREATIVE_LOOK_ST("ST (Standard)", "Creative Look"),
-    CREATIVE_LOOK_PT("PT (Portrait)", "Creative Look"),
-    CREATIVE_LOOK_VV("VV (Vivid)", "Creative Look"),
-    CREATIVE_LOOK_FL("FL (Film Like)", "Creative Look"),
-    CREATIVE_LOOK_IN("IN (Instant)", "Creative Look"),
-    CREATIVE_LOOK_BW("BW (B&W)", "Creative Look"),
-    S_LOG3("S-Log3 / S-Gamut3.Cine", "Picture Profile (PP11)"),
-    S_CINETONE("S-Cinetone", "Picture Profile (PP11)"),
-    HLG("HLG3 (BT.2020)", "Picture Profile (PP10)")
+/**
+ * Picture-appearance options, rebuilt to Sony's official protocol values:
+ *  - Picture Effects (protocol-2, 0xD21B): Toy Camera / Pop Color / Posterization / Retro ...
+ *  - Picture Profile  (0xD23F): PP1..PP10
+ *  - Creative Style   (0xD240): Standard / Vivid / Portrait / Landscape / Sunset / B/W ...
+ *
+ * [propertyCode] is the PTP property to write (via SDIOSetExtDevicePropValue),
+ * [value] the UINT8 value to send, [category] groups them for the UI.
+ */
+enum class PictureProfile(
+    val displayName: String,
+    val category: String,
+    val propertyCode: Int,
+    val value: Int
+) {
+    // ---- Picture Effects (PTP2, 0xD21B) ----
+    FX_OFF("效果: 关", "Picture Effect", 0xD21B, 0x8000),
+    FX_TOY_NORMAL("玩具相机 标准", "Picture Effect", 0xD21B, 0x8001),
+    FX_TOY_COOL("玩具相机 冷色", "Picture Effect", 0xD21B, 0x8002),
+    FX_TOY_WARM("玩具相机 暖色", "Picture Effect", 0xD21B, 0x8003),
+    FX_POP_COLOR("流行色", "Picture Effect", 0xD21B, 0x8010),
+    FX_POSTER_BW("海报化 黑白", "Picture Effect", 0xD21B, 0x8020),
+    FX_POSTER_COLOR("海报化 彩色", "Picture Effect", 0xD21B, 0x8021),
+    FX_RETRO("复古照片", "Picture Effect", 0xD21B, 0x8030),
+    FX_SOFT_HIGHKEY("柔和高调", "Picture Effect", 0xD21B, 0x8040),
+    FX_PARTIAL_RED("局部彩色 红", "Picture Effect", 0xD21B, 0x8050),
+    FX_PARTIAL_GREEN("局部彩色 绿", "Picture Effect", 0xD21B, 0x8051),
+    FX_PARTIAL_BLUE("局部彩色 蓝", "Picture Effect", 0xD21B, 0x8052),
+    FX_PARTIAL_YELLOW("局部彩色 黄", "Picture Effect", 0xD21B, 0x8053),
+    FX_HIGH_CONTRAST_MONO("高对比度单色", "Picture Effect", 0xD21B, 0x8060),
+    FX_RICH_TONE_MONO("丰富色调单色", "Picture Effect", 0xD21B, 0x8090),
+    // ---- Picture Profile (0xD23F, PP1..PP10) ----
+    PP_OFF("PP: 关", "Picture Profile", 0xD23F, 0x00),
+    PP1("PP1", "Picture Profile", 0xD23F, 0x01),
+    PP2("PP2", "Picture Profile", 0xD23F, 0x02),
+    PP3("PP3", "Picture Profile", 0xD23F, 0x03),
+    PP4("PP4", "Picture Profile", 0xD23F, 0x04),
+    PP5("PP5", "Picture Profile", 0xD23F, 0x05),
+    PP6("PP6", "Picture Profile", 0xD23F, 0x06),
+    PP7("PP7", "Picture Profile", 0xD23F, 0x07),
+    PP8("PP8", "Picture Profile", 0xD23F, 0x08),
+    PP9("PP9", "Picture Profile", 0xD23F, 0x09),
+    PP10("PP10", "Picture Profile", 0xD23F, 0x0A),
+    // ---- Creative Style (0xD240, classic style) ----
+    STYLE_STANDARD("创意外观: 标准", "Creative Style", 0xD240, 0x01),
+    STYLE_VIVID("创意外观: 鲜艳", "Creative Style", 0xD240, 0x02),
+    STYLE_PORTRAIT("创意外观: 人像", "Creative Style", 0xD240, 0x03),
+    STYLE_LANDSCAPE("创意外观: 风光", "Creative Style", 0xD240, 0x04),
+    STYLE_SUNSET("创意外观: 日落", "Creative Style", 0xD240, 0x05),
+    STYLE_BW("创意外观: 黑白", "Creative Style", 0xD240, 0x06),
+    STYLE_LIGHT("创意外观: 明亮", "Creative Style", 0xD240, 0x07),
+    STYLE_NEUTRAL("创意外观: 中性", "Creative Style", 0xD240, 0x08),
+    STYLE_CLEAR("创意外观: 清澈", "Creative Style", 0xD240, 0x09),
+    STYLE_DEEP("创意外观: 深邃", "Creative Style", 0xD240, 0x0A),
+    STYLE_SEPIA("创意外观: 怀旧", "Creative Style", 0xD240, 0x0D)
+}
+
+/**
+ * Movie file format for video recording, written via SDIOSetExtDevicePropValue (0x9205)
+ * to property 0xD219. Values mirror the official PTP2 DevicePropItemList.h MovieFormat[].
+ */
+enum class MovieFormat(val displayName: String, val propertyCode: Int, val value: Int) {
+    AVCHD("AVCHD", 0xD219, 0x03),
+    XAVC_S_4K("XAVC S 4K", 0xD219, 0x08),
+    XAVC_S_HD("XAVC S HD", 0xD219, 0x09)
+}
+
+/**
+ * Movie recording quality (resolution / frame rate / bit rate), written via
+ * SDIOSetExtDevicePropValue (0x9205) to property 0xD242. Values mirror the official
+ * PTP2 DevicePropItemList.h MovieQuality[].
+ */
+enum class MovieQuality(val displayName: String, val propertyCode: Int, val value: Int) {
+    P_60P_50M("60p 50M", 0xD242, 0x0001),
+    P_30P_50M("30p 50M", 0xD242, 0x0002),
+    P_24P_50M("24p 50M", 0xD242, 0x0003),
+    P_60I_24M("60i 24M", 0xD242, 0x0006),
+    P_60I_17M("60i 17M", 0xD242, 0x0008),
+    P_60P_25M("60p 25M", 0xD242, 0x0018),
+    P_30P_16M("30p 16M", 0xD242, 0x001A),
+    P_120P_100M("120p 100M", 0xD242, 0x001C),
+    P_120P_60M("120p 60M", 0xD242, 0x001E),
+    P_30P_100M("30p 100M", 0xD242, 0x0020),
+    P_24P_100M("24p 100M", 0xD242, 0x0022),
+    P_30P_60M("30p 60M", 0xD242, 0x0023),
+    P_24P_60M("24p 60M", 0xD242, 0x0024)
 }
 
 enum class GridType(val displayName: String) {
@@ -160,6 +299,34 @@ enum class TemperatureStatus(val label: String) {
 enum class LiveViewScene(val label: String, val imageResName: String) {
     LANDSCAPE("风光落日 (Sunset Landscape)", "liveview_landscape_1786415393307"),
     PORTRAIT("人像模特 (Studio Portrait)", "liveview_portrait_1786415414878")
+}
+
+/**
+ * Real per-frame histogram computed from the live-view frame (256 levels per channel).
+ * [lumCounts]/[redCounts]/[greenCounts]/[blueCounts] hold the number of pixels at each
+ * level 0..255. Used by HistogramView to draw the actual luminance/color distribution.
+ */
+data class HistogramData(
+    val lumCounts: IntArray,
+    val redCounts: IntArray,
+    val greenCounts: IntArray,
+    val blueCounts: IntArray,
+    val sampleCount: Int
+) {
+    val maxCount: Int get() = maxOf(
+        lumCounts.maxOrNull() ?: 1,
+        redCounts.maxOrNull() ?: 1,
+        greenCounts.maxOrNull() ?: 1,
+        blueCounts.maxOrNull() ?: 1
+    ).coerceAtLeast(1)
+
+    companion object {
+        const val LEVELS = 256
+
+        fun empty(): HistogramData = HistogramData(
+            IntArray(LEVELS), IntArray(LEVELS), IntArray(LEVELS), IntArray(LEVELS), 0
+        )
+    }
 }
 
 /**
